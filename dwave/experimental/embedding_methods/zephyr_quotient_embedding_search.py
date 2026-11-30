@@ -24,9 +24,7 @@ from dwave.graphs import (
     pegasus_graph,
     chimera_graph,
 )
-from minorminer.utils.labeled_subgraph import (
-    get_graph_shape,
-    graph_label_mapping)
+from minorminer.utils.labeled_subgraph import get_graph_shape, graph_label_mapping
 
 __all__ = ["greedy_quotient_sublattice_mapping"]
 
@@ -76,8 +74,7 @@ def _validate_graph_inputs(source: nx.Graph, target: nx.Graph) -> None:
 
     if source_family not in valid_families:
         raise ValueError(
-            "source graph should be a supported family graph "
-            f"{sorted(valid_families)}"
+            "source graph should be a supported family graph " f"{sorted(valid_families)}"
         )
     if target_family != source_family:
         raise ValueError(
@@ -88,14 +85,10 @@ def _validate_graph_inputs(source: nx.Graph, target: nx.Graph) -> None:
     for graph_name, graph in zip(("source", "target"), (source, target)):
         for key in ("rows", "tile", "labels"):
             if key not in graph.graph:
-                raise ValueError(
-                    f"{graph_name} graph is missing required '{key}' metadata"
-                )
+                raise ValueError(f"{graph_name} graph is missing required '{key}' metadata")
 
 
-def _extract_graph_properties(
-    source: nx.Graph, target: nx.Graph
-) -> tuple[int, int, int]:
+def _extract_graph_properties(source: nx.Graph, target: nx.Graph) -> tuple[int, int, int]:
     """Extract and validate the row/tile metadata shared by source and target.
 
     Each graph must contain required metadata fields: 'rows' (number of rows) and
@@ -129,9 +122,7 @@ def _extract_graph_properties(
             raise TypeError(f"graph '{name}' metadata must be an integer")
         if v <= 0:
             raise ValueError(f"graph '{name}' metadata must be positive")
-    if not (
-        m == target.graph["rows"] == target.graph["columns"] == source.graph["columns"]
-    ):
+    if not (m == target.graph["rows"] == target.graph["columns"] == source.graph["columns"]):
         raise ValueError("source and target must have matched square grid parameters")
     if t < tp:
         raise ValueError("target tile count must be >= source tile count")
@@ -154,8 +145,9 @@ def _validate_search_parameters(
     ``search_strategy`` must be one of ``'by_quotient_rail'``, ``'by_quotient_node'``,
     or ``'by_rail_then_node'``; ``yield_type`` must be one of ``'node'``, ``'edge'``,
     or ``'rail-edge'``; and ``embedding`` must be ``None`` or a ``dict`` representing
-    a one-to-one chain mapping where each source key is a coordinate tuple and each
-    value is a singleton target-node chain.
+    a one-to-one chain mapping where each value is a singleton target-node chain. For
+    graphs with ``'coordinate'`` labels, keys and target nodes must be coordinate tuples
+    of the expected family length.
 
     Args:
         search_strategy: Search mode.
@@ -170,9 +162,10 @@ def _validate_search_parameters(
     Raises:
         ValueError: If ``search_strategy`` or ``yield_type`` is invalid, if
             ``embedding`` contains duplicate target nodes (i.e. is not one-to-one),
-            if embedding chains are not singleton tuples, if source keys are not
-            coordinate tuples of the expected family length, or if coordinate-valued
-            target nodes do not match family conventions (Zephyr=5, Pegasus/Chimera=4).
+            if embedding chains are not singleton tuples, if coordinate-labelled source
+            keys are not coordinate tuples of the expected family length, or if
+            coordinate-labelled target nodes do not match family conventions
+            (Zephyr=5, Pegasus/Chimera=4).
         TypeError: If ``embedding`` is provided but is not a dictionary.
     """
     valid_ksearch = get_args(SearchStrategy)
@@ -180,8 +173,7 @@ def _validate_search_parameters(
 
     if search_strategy not in valid_ksearch:
         raise ValueError(
-            f"search_strategy must be one of {sorted(valid_ksearch)}. Got "
-            f"'{search_strategy}'"
+            f"search_strategy must be one of {sorted(valid_ksearch)}. Got " f"'{search_strategy}'"
         )
     if yield_type not in valid_yield_type:
         raise ValueError(
@@ -189,9 +181,7 @@ def _validate_search_parameters(
         )
     if embedding is not None:
         if not isinstance(embedding, dict):
-            raise TypeError(
-                f"embedding must be a dictionary when provided. Got {type(embedding)}"
-            )
+            raise TypeError(f"embedding must be a dictionary when provided. Got {type(embedding)}")
         source_coord_len = _expected_coordinate_tuple_len(source_family)
         target_coord_len = _expected_coordinate_tuple_len(target_family)
 
@@ -205,7 +195,9 @@ def _validate_search_parameters(
                     + f" for key {key}"
                 )
 
-            if not isinstance(key, tuple) or len(key) != source_coord_len:
+            if source_labels == "coordinate" and (
+                not isinstance(key, tuple) or len(key) != source_coord_len
+            ):
                 raise ValueError(
                     f"source coordinate keys must be {source_coord_len}-tuples for "
                     f"family '{source_family}'. Got key {key}"
@@ -213,10 +205,7 @@ def _validate_search_parameters(
 
             if target_labels == "coordinate":
                 target_node = value[0]
-                if (
-                    not isinstance(target_node, tuple)
-                    or len(target_node) != target_coord_len
-                ):
+                if not isinstance(target_node, tuple) or len(target_node) != target_coord_len:
                     raise ValueError(
                         f"target coordinate nodes must be {target_coord_len}-tuples "
                         f"for family '{target_family}'. Got target node "
@@ -240,7 +229,7 @@ def _normalize_coordinate(
     add_singleton_nodes: bool = False,
     graph_family: GraphFamily | None = None,
     graph_labels: Literal["coordinate", "int", "nice"] | None = None,
-    graph_shape: tuple | None = None
+    graph_shape: tuple | None = None,
 ) -> tuple[nx.Graph, Callable[[tuple], Hashable]]:
     """Rebuild ``graph`` as a coordinate-labelled dwave.graphs graph for processing.
 
@@ -271,11 +260,11 @@ def _normalize_coordinate(
     if graph_family is None:
         graph_family = graph.graph.get("family", None)
     if graph_labels is None:
-        graph_labels = graph.graph.get("labels",None)
+        graph_labels = graph.graph.get("labels", None)
     if graph_shape is None:
         graph_shape = get_graph_shape(graph)
     glm = graph_label_mapping(graph_family, graph_shape, graph_labels, "coordinate")
-    
+
     match graph_family:
         case "zephyr":
             graph_generator = zephyr_graph
@@ -287,11 +276,21 @@ def _normalize_coordinate(
             raise ValueError(f"Unknown graph family {graph_family}")
     # As necessary convert edge_list to coordinates and define inversion
     edge_list = [(glm(n1), glm(n2)) for n1, n2 in graph.edges()]
+    if graph_family == "pegasus" and t == 1:
+        # Pegasus quotient search only works for single-rail source graphs, which are
+        # defined by having only even k indices.
+        # If any odd k nodes are present, raise an error.
+        if any(glm(n)[2] % 2 != 0 for n in graph.nodes()):
+            raise ValueError(
+                "Pegasus quotient search requires that the source graph only "
+                "contains nodes with even k indices, which defines a pegasus "
+                "subgraph with single rails as opposed to pairs of rails."
+            )
 
     generator_args = dict(coordinates=True, edge_list=edge_list)
     if add_singleton_nodes:
-        if graph.graph["family"] == "pegasus":
-            # For Pegasus, we need to add singleton nodes with odd k indices to
+        if graph_family == "pegasus":
+            # For Pegasus, we need to add singleton nodes with even k indices to
             # get the full single-rail graph
             generator_args["node_list"] = [
                 (u, w // 6, (2 * w) % 12 + k, z)
@@ -305,16 +304,6 @@ def _normalize_coordinate(
         generator_args["node_list"] = [glm(n) for n in graph.nodes()]
 
     _source = graph_generator(*graph_shape, **generator_args)
-    if graph.graph["family"] == "pegasus" and t == 1:
-        # Pegasus quotient search only works for single-rail source graphs, which are
-        # defined by having only even k indices.
-        # If any odd k nodes are present, raise an error.
-        if any(n[2] % 2 != 0 for n in _source.nodes()):
-            raise ValueError(
-                "Pegasus quotient search requires that the source graph only "
-                "contains nodes with even k indices, which defines a pegasus "
-                "subgraph with single rails as opposed to pairs of rails."
-            )
     return _source, graph_label_mapping(graph_family, graph_shape, "coordinate", graph_labels)
 
 
@@ -443,9 +432,7 @@ def _node_search(
         ValueError: If graph geometry metadata is inconsistent.
             This includes source/target family mismatch and unsupported geometry assumptions.
     """
-    expand_boundary_search = (
-        source.graph["family"] == "zephyr" and expand_boundary_search
-    )
+    expand_boundary_search = source.graph["family"] == "zephyr" and expand_boundary_search
     m = source.graph["rows"]
     if source.graph["family"] == "pegasus":
         tp = 1  # Only non-trivial case
@@ -454,12 +441,8 @@ def _node_search(
         tp = source.graph["tile"]
         t = target.graph["tile"]
     if source.graph["family"] != target.graph["family"]:
-        raise ValueError(
-            "source and target families should be matched for implemented searches"
-        )
-    if not (
-        m == target.graph["rows"] == target.graph["columns"] == source.graph["columns"]
-    ):
+        raise ValueError("source and target families should be matched for implemented searches")
+    if not (m == target.graph["rows"] == target.graph["columns"] == source.graph["columns"]):
         raise ValueError("source and target must have matched square grid parameters")
 
     if expand_boundary_search:
@@ -487,9 +470,7 @@ def _node_search(
                     return nq[:2] + (k,) + nq[2:]
 
             case "pegasus":
-                quotient_node_iterator = itertools.product(
-                    range(2), range(6 * m), range(m - 1)
-                )
+                quotient_node_iterator = itertools.product(range(2), range(6 * m), range(m - 1))
 
                 def _quotient_to_var(nq: tuple, k: int) -> tuple:
                     u, w, z = nq
@@ -519,13 +500,11 @@ def _node_search(
                 proposals += list(_boundary_proposals(u, 1, tp, t, embedding, j, z))
             elif w == 2 * m:
                 ksymmetric = False
-                proposals += list(
-                    _boundary_proposals(u, 2 * m - 1, tp, t, embedding, j, z)
-                )
+                proposals += list(_boundary_proposals(u, 2 * m - 1, tp, t, embedding, j, z))
             else:
                 ksymmetric = ksymmetric_original
 
-        if ksymmetric or yield_type != "edge":
+        if ksymmetric or yield_type == "node":
             if yield_type == "node":
                 # symmetry doesn't matter: just count how many proposed nodes are present in the
                 # target:
@@ -580,18 +559,13 @@ def _node_search(
 
         if new_score > existing_score:
             embedding.update(
-                {
-                    _quotient_to_var(nq, k): proposal
-                    for k, proposal in zip(range(tp), selected)
-                }
+                {_quotient_to_var(nq, k): proposal for k, proposal in zip(range(tp), selected)}
             )
 
     return embedding
 
 
-def _rail_nodes(
-    m: int, family: GraphFamily
-) -> Callable[[int, int, int], Iterator[tuple]]:
+def _rail_nodes(m: int, family: GraphFamily) -> Callable[[int, int, int], Iterator[tuple]]:
     """Generate the nodes in a rail by family and rail index."""
     match family:
         case "chimera":
@@ -723,9 +697,7 @@ def _rail_search(
         ValueError: If graph family is unknown.
     """
 
-    expand_boundary_search = (
-        expand_boundary_search and source.graph["family"] == "zephyr"
-    )
+    expand_boundary_search = expand_boundary_search and source.graph["family"] == "zephyr"
     m = source.graph["rows"]
     match source.graph["family"]:
         case "pegasus":
@@ -758,27 +730,21 @@ def _rail_search(
     else:
         # Precompute per-rail edge number for fast proposal scoring.
         rail_score = {
-            (u, w, k): target.subgraph(
-                {node for node in rail_nodes(u, w, k)}
-            ).number_of_edges()
+            (u, w, k): target.subgraph({node for node in rail_nodes(u, w, k)}).number_of_edges()
             for u, w in uw_iterator
             for k in range(t)
         }
 
     # when optimising for edges, we consider all edges that do not share the same orientation
     source_external_edges = (
-        source.edge_subgraph(
-            {e for e in source.edges() if e[0][u_index] != e[1][u_index]}
-        ).copy()
+        source.edge_subgraph({e for e in source.edges() if e[0][u_index] != e[1][u_index]}).copy()
         if yield_type in ("edge", "rail-edge")
         else None
     )
     if source_external_edges:
         source_external_edges.add_nodes_from(source.nodes())  # Pathological edge case
     if expand_boundary_search:
-        uw_iterator = list(
-            itertools.product(range(2), list(range(1, 2 * m)) + [0, 2 * m])
-        )
+        uw_iterator = list(itertools.product(range(2), list(range(1, 2 * m)) + [0, 2 * m]))
         ksymmetric_original = ksymmetric
 
     for u, w in uw_iterator:
@@ -789,14 +755,10 @@ def _rail_search(
         if expand_boundary_search:
             if w == 0:
                 # b[1:3] is taken because those are the w and k indices
-                proposals += [
-                    b[1:3] for b in _boundary_proposals(u, 1, tp, t, embedding)
-                ]
+                proposals += [b[1:3] for b in _boundary_proposals(u, 1, tp, t, embedding)]
                 ksymmetric = False
             elif w == 2 * m:
-                proposals += [
-                    b[1:3] for b in _boundary_proposals(u, 2 * m - 1, tp, t, embedding)
-                ]
+                proposals += [b[1:3] for b in _boundary_proposals(u, 2 * m - 1, tp, t, embedding)]
                 ksymmetric = False
             else:
                 ksymmetric = ksymmetric_original
@@ -826,9 +788,7 @@ def _rail_search(
                 {
                     n1: n2
                     for k in range(tp)
-                    for n1, n2 in zip(
-                        rail_nodes(u, w, k), rail_nodes(u, *proposals[p_indices[k]])
-                    )
+                    for n1, n2 in zip(rail_nodes(u, w, k), rail_nodes(u, *proposals[p_indices[k]]))
                 }
             )
         else:
@@ -836,9 +796,7 @@ def _rail_search(
             # "rail-edge".
 
             permutation_scores = {
-                proposal_perm: sum(
-                    rail_score[(u,) + proposal] for proposal in proposal_perm
-                )
+                proposal_perm: sum(rail_score[(u,) + proposal] for proposal in proposal_perm)
                 + sum(
                     int(target.has_edge(embedding[n_neigh], n))
                     for k_s, proposal in enumerate(proposal_perm)
@@ -853,9 +811,7 @@ def _rail_search(
                 {
                     n_s: n_t
                     for k in range(tp)
-                    for n_s, n_t in zip(
-                        rail_nodes(u, w, k), rail_nodes(u, *selected[k])
-                    )
+                    for n_s, n_t in zip(rail_nodes(u, w, k), rail_nodes(u, *selected[k]))
                 }
             )
 
@@ -945,7 +901,8 @@ def greedy_quotient_sublattice_mapping(
             a singleton tuple target chain, e.g. ``{source_node: (target_node,)}``.
         expand_boundary_search: Enable additional boundary proposals. Defaults to ``True``.
         ksymmetric: Assume source ``k`` ordering can be treated symmetrically during greedy
-            selection when valid. Defaults to ``False``.
+            selection when valid. This is an approximation: if it fails to improve the
+            objective the starting embedding is returned. Defaults to ``False``.
         yield_type: Optimization objective: ``'node'``, ``'edge'``, or ``'rail-edge'``.
             See full docstrings for a description of these. Defaults to ``'edge'``.
 
@@ -1034,11 +991,22 @@ def greedy_quotient_sublattice_mapping(
         # Start with the identity mapping
         working_embedding = {n: n for n in _source.nodes()}
     else:
-        from_source = {to_source(n): n for n in source.nodes()}
-        from_target = {to_target(n): n for n in target.nodes()}
-        # Convert chain format to internal single-node format
+        # Convert chain format in the input label format to internal single-node
+        # coordinate format. Target nodes absent from the (defective) target are allowed.
+        source_to_coordinate = graph_label_mapping(
+            source.graph["family"],
+            get_graph_shape(source),
+            source.graph["labels"],
+            "coordinate",
+        )
+        target_to_coordinate = graph_label_mapping(
+            target.graph["family"],
+            get_graph_shape(target),
+            target.graph["labels"],
+            "coordinate",
+        )
         working_embedding = {
-            from_source[k]: from_target[v[0]] for k, v in embedding.items()
+            source_to_coordinate(k): target_to_coordinate(v[0]) for k, v in embedding.items()
         }
 
     if yield_type == "node":
@@ -1058,6 +1026,7 @@ def greedy_quotient_sublattice_mapping(
 
     full_yield = max_num_yielded == num_yielded
     starting_yield = num_yielded
+    starting_embedding = dict(working_embedding)
 
     if not full_yield:
         supplement = search_strategy == "by_rail_then_node"
@@ -1106,25 +1075,23 @@ def greedy_quotient_sublattice_mapping(
             )
         full_yield = max_num_yielded == num_yielded
 
-        if (
-            num_yielded < starting_yield
-            and not ksymmetric
-            and not (
-                yield_type == "rail-edge"
-                and search_strategy in ("by_quotient_node", "by_rail_then_node")
-            )
-        ):
-            raise ValueError(
-                f"Greedy quotient search reduced the objective value: {yield_type}: {num_yielded} < {starting_yield} for {search_strategy}"
-            )
+        if num_yielded < starting_yield:
+            if not ksymmetric:
+                raise ValueError(
+                    "Greedy quotient search reduced the objective value: "
+                    f"{yield_type}: {num_yielded} < {starting_yield} for {search_strategy}"
+                )
+            # ksymmetric scoring is an approximation that can fail to improve the exact
+            # objective, in which case the starting embedding is returned.
+            working_embedding = starting_embedding
+            num_yielded = starting_yield
+            full_yield = max_num_yielded == num_yielded
 
     # If there are unfeasible mappings to target nodes, the final working_embedding might contain
     # entries that map to non-existent target nodes. We prune those out before returning the final
     # embedding:
     pruned_embedding = {
-        to_source(k): to_target(v)
-        for k, v in working_embedding.items()
-        if v in _target.nodes()
+        to_source(k): to_target(v) for k, v in working_embedding.items() if v in _target.nodes()
     }
 
     # Convert to chain format for return value

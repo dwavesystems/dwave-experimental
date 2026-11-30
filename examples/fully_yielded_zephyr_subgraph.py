@@ -48,7 +48,7 @@ def main(
         " finds embeddings for source and target graphs with the same number of rows, this example "
         "shows how to use find_sublattice_embeddings to search by horizontal "
         "or vertical displacement of a smaller graph, and how to use "
-        "how to use greedy_quotient_sublattice_mapping for a subgraph by exploting rail "
+        "greedy_quotient_sublattice_mapping for a subgraph by exploiting rail "
         "automorphisms. "
         "Note that sublattice search and quotient search are heuristic "
         "approaches for which failure is not a guarantee of non-existence,"
@@ -98,12 +98,8 @@ def main(
         w_range = 2 * m_s + 1
         make_pos = dnx.zephyr_layout
 
-    rail_edges = [
-        tile.subgraph(_rail_nodes_s(0, w_range // 2, k)).edges for k in range(k_range)
-    ]
-    all_edges_subgraph = tile.edge_subgraph(
-        e for edge_set in rail_edges for e in edge_set
-    )
+    rail_edges = [tile.subgraph(_rail_nodes_s(0, w_range // 2, k)).edges for k in range(k_range)]
+    all_edges_subgraph = tile.edge_subgraph(e for edge_set in rail_edges for e in edge_set)
     rail_nodes = set(all_edges_subgraph.nodes())
     fig_name = f"{family}{shape}: central vertical rail sets"
     plt.figure(fig_name)
@@ -115,9 +111,7 @@ def main(
     )  # Use embedding visualization tools for purposes of highlighting edges.
     plt.title(fig_name)
 
-    quotient_nodes = {
-        n for u in range(2) for w in range(w_range) for n in _rail_nodes_s(u, w, 0)
-    }
+    quotient_nodes = {n for u in range(2) for w in range(w_range) for n in _rail_nodes_s(u, w, 0)}
     tile_q = tile.subgraph(quotient_nodes)
     fig_name = f"{family}{shape}: Quotient Graph"
     plt.figure(fig_name)
@@ -151,9 +145,7 @@ def main(
 
     # now, remove a fraction of random nodes from outside the sublattice that was found before
     protected_nodes = set(reference_embeddings[0].values())
-    num_remove = int(
-        (1 - node_yield) * (target.number_of_nodes() - len(protected_nodes))
-    )
+    num_remove = int((1 - node_yield) * (target.number_of_nodes() - len(protected_nodes)))
     removable_nodes = [n for n in target.nodes() if n not in protected_nodes]
     removed_idx = rng.choice(len(removable_nodes), size=num_remove, replace=False)
     removed_nodes = [removable_nodes[i] for i in removed_idx]
@@ -182,9 +174,7 @@ def main(
     tile_embedding = tile_embeddings[0]  # pick the first embedding.
 
     G = target.copy()
-    G.add_nodes_from(
-        removed_nodes
-    )  # For sake of plotting we add back singleton nodes (no edges)
+    G.add_nodes_from(removed_nodes)  # For sake of plotting we add back singleton nodes (no edges)
     node_color = ["r" if G.degree(n) == 0 else "lightgray" for n in G.nodes()]
     fig_name = "Subgraph isomorphism by displacement of sublattice"
     plt.figure(fig_name)
@@ -204,32 +194,29 @@ def main(
         "continues with the first one."
     )
 
-    # Remove nodes also from the protected sublattice at
+    # Remove nodes also from the sublattice found above at
     # the same rate as elsewhere in the processor:
-    num_remove = int((1 - node_yield) * len(protected_nodes))
+    sublattice_nodes = set(tile_embedding.values())
+    num_remove = int((1 - node_yield) * len(sublattice_nodes))
+    sublattice_node_list = sorted(sublattice_nodes)
     removed_nodes2 = [
-        tuple(n)
-        for n in rng.choice(list(protected_nodes), size=num_remove, replace=False)
+        sublattice_node_list[i]
+        for i in rng.choice(len(sublattice_node_list), size=num_remove, replace=False)
     ]
     target.remove_nodes_from(removed_nodes2)
 
     # Relabel to canonical m_s coordinates before greedy_quotient_sublattice_mapping.
-    sublattice_nodes = set(tile_embedding.values())
     target_sub = target.subgraph(sublattice_nodes).copy()
-    inv_map = {
-        target_node: tile_node for tile_node, target_node in tile_embedding.items()
-    }
+    inv_map = {target_node: tile_node for tile_node, target_node in tile_embedding.items()}
     target_sub = nx.relabel_nodes(target_sub, inv_map, copy=True)
-    target_sub.graph.update(
-        family=family, rows=m_s, columns=m_s, t=t, labels="coordinate"
-    )
+    target_sub.graph.update(family=family, rows=m_s, columns=m_s, tile=t, labels="coordinate")
 
     print(
-        f"Step 5: Now apply the node_yield parameter to remove a fraction of nodes also on the "
-        f"sublattice, all sublattices are statistically similar, but "
-        f"the example continues with the same sublattice as before."
+        "Step 5: Now apply the node_yield parameter to remove a fraction of nodes also on the "
+        "sublattice (all sublattices are statistically similar, so "
+        "the example continues with the same sublattice as before). "
         "For potentially improved outcomes, one could apply the method to every "
-        "feasible sublattice (use of sublattice_embedding with a modified embedder)."
+        "feasible sublattice (use of find_sublattice_embeddings with a modified embedder). "
         f"Relabel the recovered sublattice using shape {shape_s} coordinates. "
         f"The relabeled subgraph has {target_sub.number_of_nodes()} "
         f"nodes and {target_sub.number_of_edges()} edges."
@@ -248,9 +235,7 @@ def main(
         f"of {source.number_of_nodes()} nodes and {source.number_of_edges()} edges may be feasible."
     )
 
-    emb, metadata = greedy_quotient_sublattice_mapping(
-        source, target_sub, yield_type="edge"
-    )
+    emb, metadata = greedy_quotient_sublattice_mapping(source, target_sub, yield_type="edge")
 
     print(
         "Step 7: Run greedy_quotient_sublattice_mapping on the canonical sublattice. It successfully placed "
@@ -281,17 +266,11 @@ def main(
                 "The refinement step did not return a better embedding, "
                 "so the script keeps the quotient-search result."
             )
-        fig_name = (
-            "Successful graph-minor search by quotient search + minorminer refinement"
-        )
+        fig_name = "Successful graph-minor search by quotient search + minorminer refinement"
     else:
         print(
             "Step 8: The quotient search already achieved full yield, so no refinement step is needed."
         )
-        node_color = [
-            "r" if target_sub.degree(n) == 0 else "lightgray"
-            for n in target_sub.nodes()
-        ]
         fig_name = "Successful subgraph automorphism search by quotient search"
     plt.figure(fig_name)
     plt.title(fig_name)
@@ -301,7 +280,7 @@ def main(
     node_color = ["r" if G.degree(n) == 0 else "lightgray" for n in G.nodes()]
     dnx.draw_parallel_embeddings(
         G=G,
-        embeddings=[emb],
+        embeddings=[best_embedding],
         S=source,
         one_to_iterable=True,
         shuffle_colormap=False,
@@ -311,8 +290,7 @@ def main(
     # map back to original target labels, which can be used as the effective embedding for the source
     # into the original target.
     embedding_in_original_target = {
-        s: tuple(tile_embedding[v] for v in chain)
-        for s, chain in best_embedding.items()
+        s: tuple(tile_embedding[v] for v in chain) for s, chain in best_embedding.items()
     }
     G = target.copy()
     G.add_nodes_from(

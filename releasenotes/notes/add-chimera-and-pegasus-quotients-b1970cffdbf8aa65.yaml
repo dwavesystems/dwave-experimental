@@ -1,0 +1,47 @@
+---
+features:
+  - |
+    Support quotient search for Chimera and Pegasus graphs, expanding the existing
+    support for Zephyr. The Zephyr-specific search code has been generalized to
+    operate on rails and quotient nodes of all three families. Chimera supports all
+    search strategies; Pegasus is supported for single-rail (even ``k``) source graphs
+    searched in a target with the full pair of rails (``tp=1``, ``t=2``).
+  - |
+    Upgrade the quotient search example, ``fully_yielded_zephyr_subgraph.py``, to
+    demonstrate the search for Chimera, Pegasus and Zephyr graphs (selected with
+    ``--family``) with defects present in the target, to plot the graphs, quotient
+    structure and embeddings found, and to compare with the complete method
+    ``minorminer.utils.labeled_subgraph.find_labeled_subgraph``.
+upgrade:
+  - |
+    ``zephyr_quotient_search`` has been renamed to
+    ``greedy_quotient_sublattice_mapping``, its ``quotient_search`` argument has been
+    renamed to ``search_strategy``, and the returned ``ZephyrSearchMetadata``
+    namedtuple has been renamed to ``QuotientSearchMetadata``.
+  - |
+    The source and target graphs must now be of the same family (Zephyr, Chimera or
+    Pegasus) and have matching square grid parameters, i.e., ``rows`` and ``columns``
+    metadata must all be equal.
+  - |
+    The optional initial ``embedding`` is now specified in the node-label format of the
+    input graphs (``'int'``, ``'coordinate'`` or ``'nice'``). Previously Zephyr
+    coordinate tuples were required even when the graphs were linearly labelled.
+  - |
+    A source graph with nodes missing from the full quotient structure no longer
+    triggers a ``UserWarning``; the missing nodes are added as isolated nodes.
+  - |
+    The minimum required version of ``minorminer`` is now 0.2.22, which provides the
+    ``minorminer.utils.labeled_subgraph`` label-conversion utilities.
+fixes:
+  - |
+    Fix node-level quotient search with ``yield_type='rail-edge'`` (including as the
+    second stage of ``search_strategy='by_rail_then_node'``). It incorrectly assumed
+    source ``k`` indices were interchangeable even when ``ksymmetric=False``, which
+    could reduce the number of preserved edges.
+  - |
+    Fix node-level quotient search so a quotient block is only reassigned when this
+    strictly improves the objective, rather than replacing a better existing
+    assignment with an equal or worse one.
+  - |
+    Fix an error in rail-level edge-yield search when a source node has no edges to
+    rails of the opposite orientation.

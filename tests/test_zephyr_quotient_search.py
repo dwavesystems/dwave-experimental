@@ -147,60 +147,65 @@ def generate_faulty_graph(
 class TestYieldImprovement(unittest.TestCase):
     """Check yield non-decrease across implemented multi-family search options.
 
-    This class validates all currently implemented search strategies for all three
-    graph families under the tested tile constraints ``t=2`` and ``tp=1``.
+    Pegasus is tested with its only supported tile constraints (``tp=1``, ``t=2``);
+    Zephyr and Chimera are tested with ``tp=1``, ``t=2`` and ``tp=2``, ``t=4``.
     """
 
     _M = 6
-    _SOURCE_TP = 1
-    _TARGET_T = 2
     _PROPORTION = 0.10
     _UNIFORM_PROPORTION = 0.10
     _SEED = 1337
     _TRUE_FALSE = [True, False]
     _YIELD_TYPES = ["node", "edge", "rail-edge"]
     _BY_STRATEGIES = ["by_quotient_rail", "by_quotient_node", "by_rail_then_node"]
-    _FAMILIES = ["zephyr", "chimera", "pegasus"]
+    # (family, source tile count, target tile count)
+    _CASES = [
+        ("zephyr", 1, 2),
+        ("chimera", 1, 2),
+        ("pegasus", 1, 2),
+        ("zephyr", 2, 4),
+        ("chimera", 2, 4),
+    ]
 
     @classmethod
     def setUpClass(cls):
         cls.sources = {}
         cls.targets = {}
 
-        for family in cls._FAMILIES:
+        for family, tp, t in cls._CASES:
             if family == "zephyr":
-                source = zephyr_graph(cls._M, cls._SOURCE_TP, coordinates=True)
+                source = zephyr_graph(cls._M, tp, coordinates=True)
             elif family == "chimera":
-                source = chimera_graph(cls._M, cls._M, cls._SOURCE_TP, coordinates=True)
+                source = chimera_graph(cls._M, cls._M, tp, coordinates=True)
             elif family == "pegasus":
+                # Quotient search requires the single-rail (even k) Pegasus source.
                 source = pegasus_graph(cls._M, coordinates=True)
+                source.remove_nodes_from([n for n in source.nodes() if n[2] % 2])
             else:
                 raise ValueError(f"Unsupported graph family: {family}")
 
             target = generate_faulty_graph(
                 cls._M,
-                cls._TARGET_T,
+                t,
                 proportion=cls._PROPORTION,
                 uniform_proportion=cls._UNIFORM_PROPORTION,
                 seed=cls._SEED,
                 family=family,
             )
 
-            cls.sources[family] = source
-            cls.targets[family] = target
+            cls.sources[(family, tp, t)] = source
+            cls.targets[(family, tp, t)] = target
 
     def _assert_search_improves_yield(
         self,
-        family: Literal["zephyr", "chimera", "pegasus"],
-        search_strategy: Literal[
-            "by_quotient_rail", "by_quotient_node", "by_rail_then_node"
-        ],
+        case: tuple[str, int, int],
+        search_strategy: Literal["by_quotient_rail", "by_quotient_node", "by_rail_then_node"],
         yield_type: Literal["node", "edge", "rail-edge"],
         expand_boundary_search: bool,
         ksymmetric: bool,
     ):
-        source = self.sources[family]
-        target = self.targets[family]
+        source = self.sources[case]
+        target = self.targets[case]
 
         sub_emb, metadata = greedy_quotient_sublattice_mapping(
             source,
@@ -217,7 +222,7 @@ class TestYieldImprovement(unittest.TestCase):
             metadata.starting_num_yielded,
             msg=(
                 f"Yield decreased from {metadata.starting_num_yielded} to "
-                f"{metadata.final_num_yielded} with family={family}, "
+                f"{metadata.final_num_yielded} with case={case}, "
                 f"search_strategy={search_strategy}, "
                 f"yield_type={yield_type}, expand={expand_boundary_search}, "
                 f"ksymmetric={ksymmetric}"
@@ -231,22 +236,22 @@ class TestYieldImprovement(unittest.TestCase):
         self.assertTrue(set(sub_emb.keys()).issubset(set(source.nodes())))
 
     def test_search_yields_improvement(self):
-        for family, strategy, expand, ksym, yt in itertools.product(
-            self._FAMILIES,
+        for case, strategy, expand, ksym, yt in itertools.product(
+            self._CASES,
             self._BY_STRATEGIES,
             self._TRUE_FALSE,
             self._TRUE_FALSE,
             self._YIELD_TYPES,
         ):
             with self.subTest(
-                family=family,
+                case=case,
                 search_strategy=strategy,
                 expand_boundary_search=expand,
                 ksymmetric=ksym,
                 yield_type=yt,
             ):
                 self._assert_search_improves_yield(
-                    family=family,
+                    case=case,
                     search_strategy=strategy,
                     yield_type=yt,
                     expand_boundary_search=expand,
@@ -276,12 +281,8 @@ class TestMetadataConsistency(unittest.TestCase):
                 self.assertGreaterEqual(metadata.max_num_yielded, 0)
                 self.assertGreaterEqual(metadata.starting_num_yielded, 0)
                 self.assertGreaterEqual(metadata.final_num_yielded, 0)
-                self.assertGreaterEqual(
-                    metadata.max_num_yielded, metadata.final_num_yielded
-                )
-                self.assertGreaterEqual(
-                    metadata.final_num_yielded, metadata.starting_num_yielded
-                )
+                self.assertGreaterEqual(metadata.max_num_yielded, metadata.final_num_yielded)
+                self.assertGreaterEqual(metadata.final_num_yielded, metadata.starting_num_yielded)
 
     def test_full_target_gives_full_yield(self):
         """A perfect target should achieve full yield immediately (starting ==
@@ -294,9 +295,7 @@ class TestMetadataConsistency(unittest.TestCase):
                     full_target,
                     yield_type=yt,
                 )
-                self.assertEqual(
-                    metadata.starting_num_yielded, metadata.max_num_yielded
-                )
+                self.assertEqual(metadata.starting_num_yielded, metadata.max_num_yielded)
                 self.assertEqual(metadata.final_num_yielded, metadata.max_num_yielded)
 
     def test_return_is_two_tuple(self):
@@ -313,15 +312,9 @@ class TestGraphInputValidation(unittest.TestCase):
         self.target = zephyr_graph(6, 4, coordinates=True)
 
     def test_non_graph_source_or_target_raises_type_error(self):
-        with self.assertRaisesRegex(
-            TypeError, r"source must be a networkx.Graph instance"
-        ):
-            greedy_quotient_sublattice_mapping(
-                "not_a_graph", self.target  # type: ignore
-            )
-        with self.assertRaisesRegex(
-            TypeError, r"target must be a networkx.Graph instance"
-        ):
+        with self.assertRaisesRegex(TypeError, r"source must be a networkx.Graph instance"):
+            greedy_quotient_sublattice_mapping("not_a_graph", self.target)  # type: ignore
+        with self.assertRaisesRegex(TypeError, r"target must be a networkx.Graph instance"):
             greedy_quotient_sublattice_mapping(self.source, 42)  # type: ignore
 
     def test_source_or_target_wrong_family_raises_value_error(self):
@@ -339,37 +332,25 @@ class TestGraphInputValidation(unittest.TestCase):
     def test_source_or_target_missing_rows_metadata_raises_value_error(self):
         graph_no_rows = self.source.copy()
         del graph_no_rows.graph["rows"]
-        with self.assertRaisesRegex(
-            ValueError, r"source graph is missing required 'rows'"
-        ):
+        with self.assertRaisesRegex(ValueError, r"source graph is missing required 'rows'"):
             greedy_quotient_sublattice_mapping(graph_no_rows, self.target)
-        with self.assertRaisesRegex(
-            ValueError, r"target graph is missing required 'rows'"
-        ):
+        with self.assertRaisesRegex(ValueError, r"target graph is missing required 'rows'"):
             greedy_quotient_sublattice_mapping(self.source, graph_no_rows)
 
     def test_source_or_target_missing_tile_metadata_raises_value_error(self):
         graph_no_tile = self.source.copy()
         del graph_no_tile.graph["tile"]
-        with self.assertRaisesRegex(
-            ValueError, r"source graph is missing required 'tile'"
-        ):
+        with self.assertRaisesRegex(ValueError, r"source graph is missing required 'tile'"):
             greedy_quotient_sublattice_mapping(graph_no_tile, self.target)
-        with self.assertRaisesRegex(
-            ValueError, r"target graph is missing required 'tile'"
-        ):
+        with self.assertRaisesRegex(ValueError, r"target graph is missing required 'tile'"):
             greedy_quotient_sublattice_mapping(self.source, graph_no_tile)
 
     def test_source_or_target_missing_labels_metadata_raises_value_error(self):
         graph_no_labels = self.source.copy()
         del graph_no_labels.graph["labels"]
-        with self.assertRaisesRegex(
-            ValueError, r"source graph is missing required 'labels'"
-        ):
+        with self.assertRaisesRegex(ValueError, r"source graph is missing required 'labels'"):
             greedy_quotient_sublattice_mapping(graph_no_labels, self.target)
-        with self.assertRaisesRegex(
-            ValueError, r"target graph is missing required 'labels'"
-        ):
+        with self.assertRaisesRegex(ValueError, r"target graph is missing required 'labels'"):
             greedy_quotient_sublattice_mapping(self.source, graph_no_labels)
 
     def test_incompatible_m_raises_value_error(self):
@@ -382,25 +363,19 @@ class TestGraphInputValidation(unittest.TestCase):
     def test_target_tile_less_than_source_tile_raises_value_error(self):
         small_tile_target = self.target.copy()
         small_tile_target.graph["tile"] = 1  # less than source tp=2
-        with self.assertRaisesRegex(
-            ValueError, r"target tile count must be >= source tile count"
-        ):
+        with self.assertRaisesRegex(ValueError, r"target tile count must be >= source tile count"):
             greedy_quotient_sublattice_mapping(self.source, small_tile_target)
 
     def test_non_integer_rows_metadata_raises_type_error(self):
         bad_source = self.source.copy()
         bad_source.graph["rows"] = "six"
-        with self.assertRaisesRegex(
-            TypeError, r"graph 'rows' metadata must be an integer"
-        ):
+        with self.assertRaisesRegex(TypeError, r"graph 'rows' metadata must be an integer"):
             greedy_quotient_sublattice_mapping(bad_source, self.target)
 
     def test_non_positive_rows_metadata_raises_value_error(self):
         bad_source = self.source.copy()
         bad_source.graph["rows"] = 0
-        with self.assertRaisesRegex(
-            ValueError, r"graph 'rows' metadata must be positive"
-        ):
+        with self.assertRaisesRegex(ValueError, r"graph 'rows' metadata must be positive"):
             greedy_quotient_sublattice_mapping(bad_source, self.target)
 
     def test_unsupported_source_family_raises_value_error(self):
@@ -408,9 +383,7 @@ class TestGraphInputValidation(unittest.TestCase):
         bad_source.graph["family"] = "unsupported_family"
         bad_target = self.target.copy()
         bad_target.graph["family"] = "unsupported_family"
-        with self.assertRaisesRegex(
-            ValueError, r"source graph should be a supported family graph"
-        ):
+        with self.assertRaisesRegex(ValueError, r"source graph should be a supported family graph"):
             greedy_quotient_sublattice_mapping(bad_source, bad_target)
 
 
@@ -436,9 +409,7 @@ class TestSearchParameterValidation(unittest.TestCase):
             )
 
     def test_non_dict_embedding_raises_type_error(self):
-        with self.assertRaisesRegex(
-            TypeError, r"embedding must be a dictionary when provided"
-        ):
+        with self.assertRaisesRegex(TypeError, r"embedding must be a dictionary when provided"):
             greedy_quotient_sublattice_mapping(
                 self.source, self.target, embedding=[1, 2, 3]  # type: ignore
             )
@@ -455,9 +426,7 @@ class TestSearchParameterValidation(unittest.TestCase):
 
     def test_embedding_with_wrong_length_tuple_keys_raises_value_error(self):
         """Embedding keys must be exactly 5-tuples."""
-        bad_embedding = {
-            (0, 0, 0, 0): ((0, 0, 0, 0, 0),)
-        }  # 4-tuple key instead of 5-tuple
+        bad_embedding = {(0, 0, 0, 0): ((0, 0, 0, 0, 0),)}  # 4-tuple key instead of 5-tuple
         with self.assertRaisesRegex(
             ValueError, r"source coordinate keys must be 5-tuples for family 'zephyr'"
         ):
@@ -519,14 +488,10 @@ class TestSearchParameterValidation(unittest.TestCase):
         source = zephyr_graph(6, 2, coordinates=True)
         target = zephyr_graph(6, 4, coordinates=True)
         # Create a valid small chain embedding (identity mapping)
-        valid_embedding = {
-            node: (node,) for i, node in enumerate(source.nodes()) if i < 10
-        }
+        valid_embedding = {node: (node,) for i, node in enumerate(source.nodes()) if i < 10}
         # Should not raise any errors
         try:
-            greedy_quotient_sublattice_mapping(
-                source, target, embedding=valid_embedding
-            )
+            greedy_quotient_sublattice_mapping(source, target, embedding=valid_embedding)
         except (TypeError, ValueError) as e:
             self.fail(f"Valid embedding raised unexpected error: {e}")
 
@@ -565,9 +530,7 @@ class TestNormalizeCoordinate(unittest.TestCase):
         odd_k_only = nx.Graph()
         odd_k_only.add_node((0, 0, 1, 0))  # odd k index
         odd_k_only.graph.update(family="pegasus", rows=3, tile=1, labels="coordinate")
-        with self.assertRaisesRegex(
-            ValueError, r"only contains nodes with even k indices"
-        ):
+        with self.assertRaisesRegex(ValueError, r"only contains nodes with even k indices"):
             _normalize_coordinate(odd_k_only, m=3, t=1)
 
 
@@ -577,9 +540,7 @@ class TestNodeSearchDirect(unittest.TestCase):
     def test_mismatched_family_raises_value_error(self):
         source = zephyr_graph(3, 2, coordinates=True)
         target = chimera_graph(3, t=4, coordinates=True)
-        with self.assertRaisesRegex(
-            ValueError, r"source and target families should be matched"
-        ):
+        with self.assertRaisesRegex(ValueError, r"source and target families should be matched"):
             _node_search(source, target, embedding={})
 
     def test_mismatched_grid_parameters_raises_value_error(self):
@@ -652,17 +613,41 @@ class TestObjectiveRegressionGuard(unittest.TestCase):
         target = zephyr_graph(3, 4, coordinates=True)
         # Provide a starting embedding with nonzero yield, then force the greedy
         # rail search to discard it entirely so the objective value drops.
-        starting_embedding = {
-            node: (node,) for i, node in enumerate(source.nodes()) if i < 20
-        }
+        starting_embedding = {node: (node,) for i, node in enumerate(source.nodes()) if i < 20}
         with patch(
-            "dwave.experimental.embedding_methods.zephyr_quotient_embedding_search."
-            "_rail_search",
+            "dwave.experimental.embedding_methods.zephyr_quotient_embedding_search." "_rail_search",
             return_value={},
         ):
             with self.assertRaisesRegex(
                 ValueError, r"Greedy quotient search reduced the objective value"
             ):
-                greedy_quotient_sublattice_mapping(
-                    source, target, embedding=starting_embedding
-                )
+                greedy_quotient_sublattice_mapping(source, target, embedding=starting_embedding)
+
+
+class TestPegasusSource(unittest.TestCase):
+    def test_full_pegasus_source_raises_value_error(self):
+        source = pegasus_graph(3, coordinates=True)  # includes odd k indices
+        target = pegasus_graph(3, coordinates=True)
+        with self.assertRaisesRegex(ValueError, r"only contains nodes with even k"):
+            greedy_quotient_sublattice_mapping(source, target)
+
+
+class TestInitialEmbeddingLabels(unittest.TestCase):
+    def test_int_labelled_embedding(self):
+        source = zephyr_graph(3, 1)
+        target = zephyr_graph(3, 2)
+        target.remove_nodes_from([3, 40, 77])
+        initial = {n: (n,) for n in list(source.nodes())[:10]}
+        emb, metadata = greedy_quotient_sublattice_mapping(source, target, embedding=initial)
+        self.assertGreaterEqual(metadata.final_num_yielded, metadata.starting_num_yielded)
+        self.assertTrue(set(emb).issubset(source.nodes()))
+
+    def test_initial_embedding_may_use_missing_target_nodes(self):
+        source = zephyr_graph(3, 1, coordinates=True)
+        target = zephyr_graph(3, 2, coordinates=True)
+        missing = next(iter(source.nodes()))
+        target.remove_node(missing)
+        initial = {missing: (missing,)}
+        emb, metadata = greedy_quotient_sublattice_mapping(source, target, embedding=initial)
+        self.assertGreaterEqual(metadata.final_num_yielded, metadata.starting_num_yielded)
+        self.assertTrue(all(v[0] in target for v in emb.values()))
