@@ -26,7 +26,7 @@ from dwave.graphs import (
 )
 
 from dwave.experimental.embedding_methods import greedy_quotient_sublattice_mapping
-from dwave.experimental.embedding_methods.zephyr_quotient_embedding_search import (
+from dwave.experimental.embedding_methods.quotient_embedding_search import (
     QuotientSearchMetadata,
     _node_search,
     _normalize_coordinate,
@@ -615,7 +615,7 @@ class TestObjectiveRegressionGuard(unittest.TestCase):
         # rail search to discard it entirely so the objective value drops.
         starting_embedding = {node: (node,) for i, node in enumerate(source.nodes()) if i < 20}
         with patch(
-            "dwave.experimental.embedding_methods.zephyr_quotient_embedding_search." "_rail_search",
+            "dwave.experimental.embedding_methods.quotient_embedding_search." "_rail_search",
             return_value={},
         ):
             with self.assertRaisesRegex(

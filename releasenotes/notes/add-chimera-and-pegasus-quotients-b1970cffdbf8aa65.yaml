@@ -17,7 +17,9 @@ upgrade:
     ``zephyr_quotient_search`` has been renamed to
     ``greedy_quotient_sublattice_mapping``, its ``quotient_search`` argument has been
     renamed to ``search_strategy``, and the returned ``ZephyrSearchMetadata``
-    namedtuple has been renamed to ``QuotientSearchMetadata``.
+    namedtuple has been renamed to ``QuotientSearchMetadata``. The module
+    ``dwave.experimental.embedding_methods.zephyr_quotient_embedding_search`` has
+    been renamed to ``dwave.experimental.embedding_methods.quotient_embedding_search``.
   - |
     The source and target graphs must now be of the same family (Zephyr, Chimera or
     Pegasus) and have matching square grid parameters, i.e., ``rows`` and ``columns``
