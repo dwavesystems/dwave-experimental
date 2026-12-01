@@ -23,7 +23,7 @@ upgrade:
   - |
     The source and target graphs must now be of the same family (Zephyr, Chimera or
     Pegasus) and have matching square grid parameters, i.e., ``rows`` and ``columns``
-    metadata must all be equal.
+    metadata (now required) must all be equal.
   - |
     The optional initial ``embedding`` is now specified in the node-label format of the
     input graphs (``'int'``, ``'coordinate'`` or ``'nice'``). Previously Zephyr
@@ -46,4 +46,4 @@ fixes:
     assignment with an equal or worse one.
   - |
     Fix an error in rail-level edge-yield search when a source node has no edges to
-    rails of the opposite orientation.
+    rails of the opposite orientation, including when the source has no such edges at all.

@@ -86,17 +86,14 @@ def main(
         shape = (m_s,)
         k_range = 2
         w_range = m_s * 6
-        make_pos = dnx.pegasus_layout
     elif family == "chimera":
         shape = (m_s, m_s, t)
         k_range = shape_t[-1]
         w_range = m_s
-        make_pos = dnx.chimera_layout
     elif family == "zephyr":
         shape = (m_s, t)
         k_range = shape_t[-1]
         w_range = 2 * m_s + 1
-        make_pos = dnx.zephyr_layout
 
     rail_edges = [tile.subgraph(_rail_nodes_s(0, w_range // 2, k)).edges for k in range(k_range)]
     all_edges_subgraph = tile.edge_subgraph(e for edge_set in rail_edges for e in edge_set)
@@ -124,12 +121,12 @@ def main(
     plt.title(fig_name)
 
     print(
-        f"Step 1: Build two {family} graphs.\nThe smaller graph is the m={m_s}, t={t} tile we want to recover "
+        f"Step 1: Build two {family} graphs.\nThe smaller graph, of shape {shape_s}, is the tile we want to recover "
         f"({tile.number_of_nodes()} nodes, {tile.number_of_edges()} edges), and the larger graph is the"
-        f" m={m_t}, t={t} target that will later be damaged "
+        f" target of shape {shape_t} that will later be damaged "
         f"({target.number_of_nodes()} nodes, {target.number_of_edges()} edges)."
     )
-    #  first, identify one complete m=m_s, t=4 sublattice in the pristine target.
+    #  first, identify one complete sublattice of shape shape_s in the pristine target.
     reference_embeddings = find_sublattice_embeddings(
         S=tile,
         T=target,
@@ -189,8 +186,8 @@ def main(
     )
 
     print(
-        f"Step 4: Starting only from the defective target, search again for a complete m={m_s}, t={t} "
-        f"sublattice. The algorithm found {len(tile_embeddings)} valid sublattice(s); this example "
+        f"Step 4: Starting only from the defective target, search again for a complete sublattice of shape {shape_s}. "
+        f"The algorithm found {len(tile_embeddings)} valid sublattice(s); this example "
         "continues with the first one."
     )
 

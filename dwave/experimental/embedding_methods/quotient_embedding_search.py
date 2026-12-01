@@ -49,7 +49,7 @@ def _validate_graph_inputs(source: nx.Graph, target: nx.Graph) -> None:
 
     Both source and target graphs must be networkx graph instances with a
     ``'family'`` metadata key set to one of ``'zephyr'``, ``'pegasus'``, or
-    ``'chimera'``. Each graph must also contain ``'rows'``, ``'tile'`` and
+    ``'chimera'``. Each graph must also contain ``'rows'``, ``'columns'``, ``'tile'`` and
     ``'labels'`` metadata keys.
 
     Args:
@@ -59,8 +59,8 @@ def _validate_graph_inputs(source: nx.Graph, target: nx.Graph) -> None:
     Raises:
         TypeError: If inputs are not NetworkX graphs.
         ValueError: If either graph is not a supported family graph or is missing
-            'rows'/'tile' metadata, or if the source and target graphs are not of
-            the same family.
+            'rows'/'columns'/'tile'/'labels' metadata, or if the source and target graphs are
+            not of the same family.
     """
     if not isinstance(source, nx.Graph):
         raise TypeError("source must be a networkx.Graph instance")
@@ -83,7 +83,7 @@ def _validate_graph_inputs(source: nx.Graph, target: nx.Graph) -> None:
         )
 
     for graph_name, graph in zip(("source", "target"), (source, target)):
-        for key in ("rows", "tile", "labels"):
+        for key in ("rows", "columns", "tile", "labels"):
             if key not in graph.graph:
                 raise ValueError(f"{graph_name} graph is missing required '{key}' metadata")
 
@@ -622,6 +622,7 @@ def _rail_search(
 
     The following description applies to Zephyr, but generalizes qualitatively to Chimera and Pegasus
     graphs:
+
     .. math::
 
         \mathcal{R}^{S}_{u,w} := \{(u, w, k_s) : k_s \in \{0, \dots, t_p-1\}\}.
@@ -741,7 +742,7 @@ def _rail_search(
         if yield_type in ("edge", "rail-edge")
         else None
     )
-    if source_external_edges:
+    if source_external_edges is not None:
         source_external_edges.add_nodes_from(source.nodes())  # Pathological edge case
     if expand_boundary_search:
         uw_iterator = list(itertools.product(range(2), list(range(1, 2 * m)) + [0, 2 * m]))
