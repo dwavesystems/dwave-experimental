@@ -13,87 +13,117 @@
 #    limitations under the License.
 
 import itertools
-import warnings
 from collections import namedtuple
-from typing import Callable, Literal, get_args
+from typing import Callable, Hashable, Iterator, Literal, get_args
 
 import networkx as nx
 import numpy as np
 from dwave.embedding import verify_embedding
-from dwave.graphs import zephyr_coordinates, zephyr_graph
+from dwave.graphs import (
+    zephyr_graph,
+    pegasus_graph,
+    chimera_graph,
+)
+from minorminer.utils.labeled_subgraph import get_graph_shape, graph_label_mapping
 
-__all__ = ["zephyr_quotient_search"]
+__all__ = ["greedy_quotient_sublattice_mapping"]
 
 YieldType = Literal["node", "edge", "rail-edge"]
-QuotientSearchType = Literal["by_quotient_rail", "by_quotient_node", "by_rail_then_node"]
+SearchStrategy = Literal["by_quotient_rail", "by_quotient_node", "by_rail_then_node"]
+GraphFamily = Literal["zephyr", "pegasus", "chimera"]
+EmbeddingMapping = dict[Hashable, tuple[Hashable, ...]]
 
-ZephyrSearchMetadata = namedtuple(
-    "ZephyrSearchMetadata", ["max_num_yielded", "starting_num_yielded", "final_num_yielded"]
+QuotientSearchMetadata = namedtuple(
+    "QuotientSearchMetadata",
+    ["max_num_yielded", "starting_num_yielded", "final_num_yielded"],
 )
 
 
-def _validate_graph_inputs(source: nx.Graph, target: nx.Graph) -> None:
-    """Validate that source and target are Zephyr NetworkX graphs.
+def _expected_coordinate_tuple_len(family: GraphFamily) -> int:
+    """Return expected coordinate tuple length for a D-Wave graph family."""
+    return 5 if family == "zephyr" else 4
 
-    Both source and target graphs must be networkx graph instances with a 'family' metadata key
-    set to 'zephyr'. Each graph must also contain 'rows', 'tile' and 'labels' metadata keys.
+
+def _validate_graph_inputs(source: nx.Graph, target: nx.Graph) -> None:
+    """Validate that source and target are supported NetworkX graphs.
+
+    Both source and target graphs must be networkx graph instances with a
+    ``'family'`` metadata key set to one of ``'zephyr'``, ``'pegasus'``, or
+    ``'chimera'``. Each graph must also contain ``'rows'``, ``'columns'``, ``'tile'`` and
+    ``'labels'`` metadata keys.
 
     Args:
-        source: Source Zephyr graph.
-        target: Target Zephyr graph.
+        source: Source graph.
+        target: Target graph.
 
     Raises:
         TypeError: If inputs are not NetworkX graphs.
-        ValueError: If either graph is not a Zephyr family graph or is missing 'rows'/'tile'
-            metadata.
+        ValueError: If either graph is not a supported family graph or is missing
+            'rows'/'columns'/'tile'/'labels' metadata, or if the source and target graphs are
+            not of the same family.
     """
-    if not isinstance(source, nx.Graph) or not isinstance(target, nx.Graph):
-        raise TypeError("source and target must both be networkx.Graph instances")
+    if not isinstance(source, nx.Graph):
+        raise TypeError("source must be a networkx.Graph instance")
 
-    if source.graph.get("family") != "zephyr":
-        raise ValueError("source graph should be a zephyr family graph")
-    if target.graph.get("family") != "zephyr":
-        raise ValueError("target graph should be a zephyr family graph")
+    if not isinstance(target, nx.Graph):
+        raise TypeError("target must be a networkx.Graph instance")
+
+    valid_families = get_args(GraphFamily)
+    source_family = source.graph.get("family")
+    target_family = target.graph.get("family")
+
+    if source_family not in valid_families:
+        raise ValueError(
+            "source graph should be a supported family graph " f"{sorted(valid_families)}"
+        )
+    if target_family != source_family:
+        raise ValueError(
+            "target graph should be the same family as the source graph "
+            f"(source: {source_family}, target: {target_family})"
+        )
 
     for graph_name, graph in zip(("source", "target"), (source, target)):
-        for key in ("rows", "tile", "labels"):
+        for key in ("rows", "columns", "tile", "labels"):
             if key not in graph.graph:
                 raise ValueError(f"{graph_name} graph is missing required '{key}' metadata")
 
 
 def _extract_graph_properties(source: nx.Graph, target: nx.Graph) -> tuple[int, int, int]:
-    """Extract and validate Zephyr graph properties, returning ``(rows, tile count, and target
-    tile count)``.
+    """Extract and validate the row/tile metadata shared by source and target.
 
-    Each graph must contain required metadata fields: 'rows' (number of rows) and 'tile'
-    (tile count). All metadata values must be positive integers. The source and target graphs must
-    have matching row counts. The target tile count must be greater than or equal to the source tile
-    count to accommodate the embedding.
+    Each graph must contain required metadata fields: 'rows' (number of rows) and
+    'tile' (tile count). All metadata values must be positive integers. The source
+    and target graphs must have matching row counts. The target tile count must be
+    greater than or equal to the source tile count to accommodate the embedding.
 
     Args:
-        source: Source Zephyr graph.
-        target: Target Zephyr graph.
+        source: Source graph.
+        target: Target graph.
 
     Returns:
-        Source Zephyr rows, source tile count and target tile count.
+        Source rows, source tile count and target tile count.
 
     Raises:
         TypeError: If metadata values are not integers.
-        KeyError: If rows or tile metadata is missing from either graph.
-        ValueError: If rows or tile metadata are not compatible, i.e., not the same in the case of
-            rows, or if the target tile count is less than the source tile count.
+        KeyError: If graph shape metadata is missing from either graph.
+        ValueError: If graph shape metadata is inconsistent between the
+            source and target or the target is smaller than the source.
     """
     m = source.graph["rows"]
-    tp = source.graph["tile"]
-    t = target.graph["tile"]
+    if source.graph["family"] == "pegasus":
+        tp = 1
+        t = 2
+    else:
+        tp = source.graph["tile"]
+        t = target.graph["tile"]
 
     for v, name in zip((m, tp, t), ("rows", "source tile", "target tile")):
         if not isinstance(v, int):
             raise TypeError(f"graph '{name}' metadata must be an integer")
         if v <= 0:
             raise ValueError(f"graph '{name}' metadata must be positive")
-    if target.graph["rows"] != m:
-        raise ValueError("source and target must have the same number of rows")
+    if not (m == target.graph["rows"] == target.graph["columns"] == source.graph["columns"]):
+        raise ValueError("source and target must have matched square grid parameters")
     if t < tp:
         raise ValueError("target tile count must be >= source tile count")
 
@@ -101,37 +131,49 @@ def _extract_graph_properties(source: nx.Graph, target: nx.Graph) -> tuple[int, 
 
 
 def _validate_search_parameters(
-    quotient_search: str,
-    yield_type: str,
-    embedding: dict[tuple[int, int, int, int, int], tuple[tuple[int, int, int, int, int], ...]] | None = None,
+    search_strategy: SearchStrategy,
+    yield_type: YieldType,
+    embedding: EmbeddingMapping | None = None,
+    *,
+    source_family: GraphFamily,
+    target_family: GraphFamily,
+    source_labels: str,
+    target_labels: str,
 ) -> None:
     """Validate high-level search parameters.
 
-    ``quotient_search`` must be one of ``'by_quotient_rail'``, ``'by_quotient_node'``, or
-    ``'by_rail_then_node'``; ``yield_type`` must be one of ``'node'``, ``'edge'``, or
-    ``'rail-edge'``; and ``embedding`` must be ``None`` or a ``dict`` representing a
-    one-to-one chain mapping of Zephyr coordinate nodes, where each node is a 5-tuple
-    ``(u, w, k, j, z)`` and each value is a tuple of one target node.
+    ``search_strategy`` must be one of ``'by_quotient_rail'``, ``'by_quotient_node'``,
+    or ``'by_rail_then_node'``; ``yield_type`` must be one of ``'node'``, ``'edge'``,
+    or ``'rail-edge'``; and ``embedding`` must be ``None`` or a ``dict`` representing
+    a one-to-one chain mapping where each value is a singleton target-node chain. For
+    graphs with ``'coordinate'`` labels, keys and target nodes must be coordinate tuples
+    of the expected family length.
 
     Args:
-        quotient_search: Search mode.
+        search_strategy: Search mode.
         yield_type: Optimization objective.
-        embedding: Optional initial one-to-one chain mapping in 5-tuple coordinate format,
-            where each node is ``(u, w, k, j, z)``. If None, no validation of the embedding is
-            performed.
+        embedding: Optional initial one-to-one chain mapping in the input graph node
+            label format. If None, no validation of the embedding is performed.
+        source_family: Source graph family metadata value.
+        target_family: Target graph family metadata value.
+        source_labels: Source graph labels metadata value.
+        target_labels: Target graph labels metadata value.
 
     Raises:
-        ValueError: If ``quotient_search`` or ``yield_type`` is invalid, if ``embedding``
-            contains duplicate target nodes (i.e. is not one-to-one), or if embedding nodes/chains
-            are not in 5-tuple key and singleton-chain tuple format.
+        ValueError: If ``search_strategy`` or ``yield_type`` is invalid, if
+            ``embedding`` contains duplicate target nodes (i.e. is not one-to-one),
+            if embedding chains are not singleton tuples, if coordinate-labelled source
+            keys are not coordinate tuples of the expected family length, or if
+            coordinate-labelled target nodes do not match family conventions
+            (Zephyr=5, Pegasus/Chimera=4).
         TypeError: If ``embedding`` is provided but is not a dictionary.
     """
-    valid_ksearch = get_args(QuotientSearchType)
+    valid_ksearch = get_args(SearchStrategy)
     valid_yield_type = get_args(YieldType)
 
-    if quotient_search not in valid_ksearch:
+    if search_strategy not in valid_ksearch:
         raise ValueError(
-            f"quotient_search must be one of {sorted(valid_ksearch)}. Got " f"'{quotient_search}'"
+            f"search_strategy must be one of {sorted(valid_ksearch)}. Got " f"'{search_strategy}'"
         )
     if yield_type not in valid_yield_type:
         raise ValueError(
@@ -140,27 +182,34 @@ def _validate_search_parameters(
     if embedding is not None:
         if not isinstance(embedding, dict):
             raise TypeError(f"embedding must be a dictionary when provided. Got {type(embedding)}")
-        # Validate chain format: keys are nodes, values are tuples of nodes
+        source_coord_len = _expected_coordinate_tuple_len(source_family)
+        target_coord_len = _expected_coordinate_tuple_len(target_family)
+
+        # Validate chain format: values are singleton tuples.
         for key, value in embedding.items():
-            if not isinstance(key, tuple) or len(key) != 5:
-                raise ValueError(
-                    f"embedding keys must be 5-tuples representing Zephyr coordinates. "
-                    f"Got key {key} of type {type(key)}" + 
-                    (f" with length {len(key)}" if isinstance(key, tuple) else "")
-                )
             if not isinstance(value, tuple) or len(value) != 1:
                 raise ValueError(
-                    f"embedding values must be singleton tuples representing node chains. "
-                    f"Got value {value} of type {type(value)}" + 
-                    (f" with length {len(value)}" if isinstance(value, tuple) else "") + 
-                    f" for key {key}"
+                    "embedding values must be singleton tuples representing node "
+                    f"chains. Got value {value} of type {type(value)}"
+                    + (f" with length {len(value)}" if isinstance(value, tuple) else "")
+                    + f" for key {key}"
                 )
-            for i, node in enumerate(value):
-                if not isinstance(node, tuple) or len(node) != 5:
+
+            if source_labels == "coordinate" and (
+                not isinstance(key, tuple) or len(key) != source_coord_len
+            ):
+                raise ValueError(
+                    f"source coordinate keys must be {source_coord_len}-tuples for "
+                    f"family '{source_family}'. Got key {key}"
+                )
+
+            if target_labels == "coordinate":
+                target_node = value[0]
+                if not isinstance(target_node, tuple) or len(target_node) != target_coord_len:
                     raise ValueError(
-                        f"embedding chains must contain 5-tuples. Got {node} "
-                        f"(length {len(node) if isinstance(node, tuple) else 'N/A'}) "
-                        f"at position {i} in chain for key {key}"
+                        f"target coordinate nodes must be {target_coord_len}-tuples "
+                        f"for family '{target_family}'. Got target node "
+                        f"{target_node} for source key {key}"
                     )
         # Check one-to-one constraint: flatten all chains and ensure no duplicates
         all_target_nodes = []
@@ -168,134 +217,94 @@ def _validate_search_parameters(
             all_target_nodes.extend(chain)
         if len(all_target_nodes) != len(set(all_target_nodes)):
             raise ValueError(
-                "embedding must be a one-to-one mapping: duplicate target nodes detected across "
-                "chains. "
+                "embedding must be a one-to-one mapping: duplicate target nodes "
+                "detected across chains. "
             )
 
 
-def _normalize_coordinate_source(
-    source: nx.Graph,
-    m: int,
-    tp: int,
-) -> tuple[nx.Graph, set[tuple[int, int, int, int, int]], Callable[[tuple[int, int, int, int, int]], int | tuple[int, int, int, int, int]]]:
-    """Normalise the source graph to coordinate labels.
-
-    This function ensures the rest of the search code can operate on a
-    coordinate-labelled representation of the graphs, regardless of the input node-labelling
-    convention. The quotient search internally assumes Zephyr coordinates of the
-    form ``(u, w, k, j, z)``, where each such 5-tuple identifies one Zephyr node.
-
-    Args:
-        source: Source Zephyr graph, either linear or coordinate labelled.
-        m: Number of rows (must be consistent with ``source``).
-        tp: Source tile count (must be consistent with ``source``).
-
-    Returns:
-        coordinate-labelled (5-tuple) source Zephyr graph, the full canonical coordinate node set
-        implied by ``m`` and ``tp``, and a callable that maps coordinate nodes back to the original
-        source labelling space
-
-    Raises:
-        ValueError: If source labels are unsupported.
-    """
-    source_nodes: set[tuple[int, int, int, int, int]] = {
-        (u, w, k, j, z)
-        for u in range(2)
-        for w in range(2 * m + 1)
-        for k in range(tp)
-        for j in range(2)
-        for z in range(m)
-    }
-
-    # If the labels are linear integers, convert to coordinate labels and define a function to
-    # convert back.
-    if source.graph["labels"] == "int":
-        coords = zephyr_coordinates(m, tp)
-        to_tuple = coords.linear_to_zephyr
-        _source = zephyr_graph(
-            m,
-            tp,
-            coordinates=True,
-            node_list=source_nodes,
-            edge_list=[(to_tuple(n1), to_tuple(n2)) for n1, n2 in source.edges()],
-        )
-
-        def to_source_linear(n: tuple[int, int, int, int, int]) -> int:
-            return coords.zephyr_to_linear(n)
-
-        return _source, source_nodes, to_source_linear
-
-    # IF labels are not linear nor coordinate, we raise an error.
-    if source.graph["labels"] != "coordinate":
-        raise ValueError("source graph has unknown labelling scheme")
-
-    _source = source.copy()
-    for n in source_nodes:
-        if not _source.has_node(n):
-            warnings.warn(
-                f"Source graph is missing expected node {n}. We are manually adding it to the "
-                "graph, along with any other missing nodes.", UserWarning
-            )
-            _source.add_nodes_from(source_nodes)
-
-    # If the labels are coordinate. Then we just return the graph as is and the identity function
-    # for to_source:
-
-    def to_source(n: tuple[int, int, int, int, int]) -> tuple[int, int, int, int, int]:
-        return n
-
-    return _source, source_nodes, to_source
-
-
-def _normalize_coordinate_target(
-    target: nx.Graph,
+def _normalize_coordinate(
+    graph: nx.Graph,
     m: int,
     t: int,
-) -> tuple[nx.Graph, Callable[[tuple[int, int, int, int, int]], int | tuple[int, int, int, int, int]]]:
-    """Return a coordinate-labelled target graph and conversion callable.
+    add_singleton_nodes: bool = False,
+    graph_family: GraphFamily | None = None,
+    graph_labels: Literal["coordinate", "int", "nice"] | None = None,
+    graph_shape: tuple | None = None,
+) -> tuple[nx.Graph, Callable[[tuple], Hashable]]:
+    """Rebuild ``graph`` as a coordinate-labelled dwave.graphs graph for processing.
 
-    This helper normalises ``target`` to coordinate labels and returns a callable that maps
-    candidate nodes into the target's original label space.
-
-    Similar to ``_normalize_coordinate_source``, but it does not return the full canonical node set
-    because the search only checks node presence in the target rather than iterating over all
-    nodes, and the target may be defective and missing some nodes.
+    This function maps graphs to the family-appropriate coordinate-labelled class
+    without node vacancies, as required by some methods.
 
     Args:
-        target: Target Zephyr graph, either linear or coordinate labelled.
-        m: Number of rows (must be consistent with ``target``).
-        t: Target tile count (must be consistent with ``target``).
+        graph: NetworkX graph, either linear- or coordinate-labelled.
+        m: Number of rows (must be consistent with ``graph``).
+        t: Tile count for ``graph`` (must be consistent with ``graph``).
+        add_singleton_nodes: If ``True``, add any missing nodes in the
+            coordinate-labelled source graph as singleton nodes.
+        graph_family: Optional graph family. If not provided, it is inferred from
+            the graph metadata.
+        graph_labels: Node label type (``'int'``, ``'coordinate'`` or ``'nice'``).
+            If not provided, it is inferred from the graph metadata.
+        graph_shape: Optional graph shape. If not provided, it is inferred from
+            the graph metadata.
 
     Returns:
-        Target subgraph relabelled into coordinates, and a callable that maps coordinate nodes back
-        to the original target labelling space.
+        A ``(graph, inverse)`` pair: the coordinate-labelled (tuple) graph and a
+        callable that maps coordinate nodes back to the original label space.
 
     Raises:
-        ValueError: If target labels are unsupported.
+        ValueError: If the graph family is unknown, or (for Pegasus single-rail
+            search) the source contains odd ``k`` indices.
     """
-    if target.graph["labels"] == "int":
-        coords = zephyr_coordinates(m, t)
-        to_tuple = coords.linear_to_zephyr
-        _target = zephyr_graph(
-            m,
-            t,
-            coordinates=True,
-            node_list=[to_tuple(n) for n in target.nodes()],
-            edge_list=[(to_tuple(n1), to_tuple(n2)) for n1, n2 in target.edges()],
-        )
+    if graph_family is None:
+        graph_family = graph.graph.get("family", None)
+    if graph_labels is None:
+        graph_labels = graph.graph.get("labels", None)
+    if graph_shape is None:
+        graph_shape = get_graph_shape(graph)
+    glm = graph_label_mapping(graph_family, graph_shape, graph_labels, "coordinate")
 
-        def to_target_linear(n: tuple[int, int, int, int, int]) -> int:
-            return coords.zephyr_to_linear(n)
+    match graph_family:
+        case "zephyr":
+            graph_generator = zephyr_graph
+        case "pegasus":
+            graph_generator = pegasus_graph
+        case "chimera":
+            graph_generator = chimera_graph
+        case _:
+            raise ValueError(f"Unknown graph family {graph_family}")
+    # As necessary convert edge_list to coordinates and define inversion
+    edge_list = [(glm(n1), glm(n2)) for n1, n2 in graph.edges()]
+    if graph_family == "pegasus" and t == 1:
+        # Pegasus quotient search only works for single-rail source graphs, which are
+        # defined by having only even k indices.
+        # If any odd k nodes are present, raise an error.
+        if any(glm(n)[2] % 2 != 0 for n in graph.nodes()):
+            raise ValueError(
+                "Pegasus quotient search requires that the source graph only "
+                "contains nodes with even k indices, which defines a pegasus "
+                "subgraph with single rails as opposed to pairs of rails."
+            )
 
-        return _target, to_target_linear
+    generator_args = dict(coordinates=True, edge_list=edge_list)
+    if add_singleton_nodes:
+        if graph_family == "pegasus":
+            # For Pegasus, we need to add singleton nodes with even k indices to
+            # get the full single-rail graph
+            generator_args["node_list"] = [
+                (u, w // 6, (2 * w) % 12 + k, z)
+                for u in range(2)
+                for w in range(6 * m)
+                for k in range(t)
+                for z in range(m - 1)
+            ]
+            generator_args["fabric_only"] = False
+    else:
+        generator_args["node_list"] = [glm(n) for n in graph.nodes()]
 
-    if target.graph["labels"] != "coordinate":
-        raise ValueError("target graph has unknown labelling scheme")
-
-    def to_target(n: tuple[int, int, int, int, int]) -> tuple[int, int, int, int, int]:
-        return n
-
-    return target, to_target
+    _source = graph_generator(*graph_shape, **generator_args)
+    return _source, graph_label_mapping(graph_family, graph_shape, "coordinate", graph_labels)
 
 
 def _boundary_proposals(
@@ -309,17 +318,19 @@ def _boundary_proposals(
 ) -> set[tuple[int, int, int, int, int]]:
     r"""Generate candidate targets for boundary expansion.
 
-    For a fixed quotient index ``(u, w, j, z)``, this function proposes all target ``k`` locations
-    in that rail, then removes the entries already occupied by the currently mapped source
-    :math:`k \in \{0, \dots, tp-1\}`.
+    This routine applies only to Zephyr quotient search.
+
+    For a fixed quotient index ``(u, w, j, z)``, this function proposes all target
+    ``k`` locations in that rail, then removes the entries already occupied by the
+    currently mapped source :math:`k \in \{0, \dots, tp-1\}`.
 
     Args:
         u: Zephyr orientation.
-        w: Zephyr column index.
+        w: Zephyr perpendicular block offset.
         tp: Source tile count.
         embedding: Current one-to-one proposal mapping.
-        j: Intra-cell orientation index. Default is 0.
-        z: Row index. Default is 0.
+        j: Zephyr shift identifier. Default is 0.
+        z: Zephyr parallel tile offset. Default is 0.
 
     Returns:
         Available target coordinate nodes, each represented as the 5-tuple
@@ -335,14 +346,21 @@ def _boundary_proposals(
 def _node_search(
     source: nx.Graph,
     target: nx.Graph,
-    embedding: dict[tuple[int, int, int, int, int], tuple[int, int, int, int, int]],
+    embedding: dict[tuple, tuple],
     *,
     expand_boundary_search: bool = True,
     ksymmetric: bool = False,
     yield_type: YieldType = "edge",
-) -> dict[tuple[int, int, int, int, int], tuple[int, int, int, int, int]]:
-    r"""Greedy node-level quotient search over Zephyr coordinates.
+) -> dict[tuple, tuple]:
+    r"""Greedy node-level quotient search.
 
+    Subgraph isomorphisms (1:1 embeddings) are searched subject to the restriction that nodes in the
+    source are mapped to nodes in the target aligned subject to the constraint of matched quotient
+    graph structure.
+
+    The following case describes specifically zephyr graphs, but the general approach applies to
+    chimera and pegasus graphs with the appropriate quotient graph structure and coordinate conventions.
+    
     The source and target are viewed in quotient blocks indexed by :math:`(u, w, j, z)`, each
     containing :math:`tp` source nodes. For each block, we propose target nodes with the same
     :math:`(u, w, j, z)` and varying target :math:`k`, optionally augmented with boundary proposals.
@@ -396,13 +414,13 @@ def _node_search(
     in rail-level search).
 
     Args:
-        source: Coordinate-labeled source Zephyr graph. Each coordinate node is a
-            5-tuple ``(u, w, k, j, z)``.
-        target: Coordinate-labeled target Zephyr graph. Each coordinate node is a
-            5-tuple ``(u, w, k, j, z)``.
+        source: Coordinate-labeled graph. 
+        target: Coordinate-labeled graph. The family should be matched to the source family.
         embedding: Current mapping, updated in-place.
-        expand_boundary_search: If ``True``, augment boundary columns using the adjacent
-            internal column. Defaults to ``True``.
+        expand_boundary_search: This argument
+            is only applicable to Zephyr graph applications, and is ignored for Pegasus and
+            Chimera graph families. If ``True``, allow mappings from boundary quotient nodes to
+            adjacent (internal perpendicular block offset) nodes. Defaults to ``True``.
         ksymmetric: If ``True``, assume the order of source ``k`` indices is interchangeable
             for scoring and use top-``tp`` selection. Defaults to ``False``.
         yield_type: ``"node"``, ``"edge"``, or ``"rail-edge"``. Defaults to ``"edge"``.
@@ -412,33 +430,73 @@ def _node_search(
 
     Raises:
         ValueError: If graph geometry metadata is inconsistent.
+            This includes source/target family mismatch and unsupported geometry assumptions.
     """
+    expand_boundary_search = source.graph["family"] == "zephyr" and expand_boundary_search
     m = source.graph["rows"]
-    tp = source.graph["tile"]
-    t = target.graph["tile"]
-    if m != target.graph["rows"]:
-        raise ValueError("source and target rows must match for node search")
+    if source.graph["family"] == "pegasus":
+        tp = 1  # Only non-trivial case
+        t = 2  # Only case.
+    else:
+        tp = source.graph["tile"]
+        t = target.graph["tile"]
+    if source.graph["family"] != target.graph["family"]:
+        raise ValueError("source and target families should be matched for implemented searches")
+    if not (m == target.graph["rows"] == target.graph["columns"] == source.graph["columns"]):
+        raise ValueError("source and target must have matched square grid parameters")
 
     if expand_boundary_search:
-        # Visit interior columns first so boundary expansion can reuse already-assigned assignments:
-        uwjz_iterator = itertools.product(
+        # Visit interior perpendicular block offsets first so boundary expansion can reuse
+        # already-assigned assignments:
+        quotient_node_iterator = itertools.product(
             range(2),
             list(range(1, 2 * m)) + [0, 2 * m],
             range(2),
             range(m),
         )
         ksymmetric_original = ksymmetric
-    else:
-        uwjz_iterator = itertools.product(range(2), range(2 * m + 1), range(2), range(m))
 
-    for u, w, j, z in uwjz_iterator:
+        def _quotient_to_var(nq: tuple, k: int) -> tuple:
+            return nq[:2] + (k,) + nq[2:]
+
+    else:
+        match source.graph["family"]:
+            case "zephyr":
+                quotient_node_iterator = itertools.product(
+                    range(2), range(2 * m + 1), range(2), range(m)
+                )
+
+                def _quotient_to_var(nq: tuple, k: int) -> tuple:
+                    return nq[:2] + (k,) + nq[2:]
+
+            case "pegasus":
+                quotient_node_iterator = itertools.product(range(2), range(6 * m), range(m - 1))
+
+                def _quotient_to_var(nq: tuple, k: int) -> tuple:
+                    u, w, z = nq
+                    return (u, w // 6, 2 * (w % 6) + k, z)
+
+            case "chimera":
+                quotient_node_iterator = itertools.product(
+                    range(2), range(m), range(m)
+                )  # Orientation, orthogonal displacement, parallel displacement
+
+                def _quotient_to_var(nq: tuple, k: int) -> tuple:
+                    u, w, z = nq
+                    return (w * u + z * (1 - u), w * (1 - u) + z * u, u, k)
+
+            case _:
+                raise ValueError("Unknown family")
+
+    for nq in quotient_node_iterator:
         # Base proposals preserve (u, w, j, z) and search only over target k-indices:
-        proposals = [(u, w, k, j, z) for k in range(t)]
+        proposals = [_quotient_to_var(nq, k) for k in range(t)]
 
         if expand_boundary_search:
+            u, w, j, z = nq
             if w == 0:
                 ksymmetric = False
-                # borrow candidates from adjacent internal column
+                # borrow candidates from adjacent internal perpendicular block offset
                 proposals += list(_boundary_proposals(u, 1, tp, t, embedding, j, z))
             elif w == 2 * m:
                 ksymmetric = False
@@ -446,26 +504,32 @@ def _node_search(
             else:
                 ksymmetric = ksymmetric_original
 
-        if ksymmetric or yield_type != "edge":
+        if ksymmetric or yield_type == "node":
             if yield_type == "node":
                 # symmetry doesn't matter: just count how many proposed nodes are present in the
                 # target:
-                counts = [int(target.has_node(n_t)) for n_t in proposals]
+                def _score(n_t):
+                    return int(target.has_node(n_t))
+
             else:
                 # Count preserved edges from already-mapped neighboring source nodes into each
                 # proposed target node.
-                source_neighbours = source.neighbors((u, w, 0, j, z))
-                counts = [
-                    sum(
+                source_neighbours = list(source.neighbors(_quotient_to_var(nq, 0)))
+
+                def _score(n_t):
+                    return sum(
                         int(target.has_edge(embedding[n_s], n_t))
                         for n_s in source_neighbours
                         if n_s in embedding
                     )
-                    for n_t in proposals
-                ]
+
+            counts = [_score(n_t) for n_t in proposals]
             # performance: this is faster than selected = proposals[np.argsort()]...
             top_indices = np.argpartition(np.asarray(counts), -tp)[-tp:]
             selected = [proposals[idx] for idx in top_indices]
+            new_score = sum(counts[idx] for idx in top_indices)
+            existing = [embedding.get(_quotient_to_var(nq, k)) for k in range(tp)]
+            existing_score = sum(_score(v) for v in existing if v is not None)
         else:
             # Nodes with different k indices in the source block are not interchangeable, so we
             # evaluate all permutations of the proposals:
@@ -473,34 +537,91 @@ def _node_search(
                 proposal_perm: sum(
                     int(target.has_edge(embedding[n], proposal_perm[k]))
                     for k in range(tp)
-                    for n in source.neighbors((u, w, k, j, z))
+                    for n in source.neighbors(_quotient_to_var(nq, k))
                     if n in embedding
                 )
                 for proposal_perm in itertools.permutations(proposals, tp)
             }
             selected_key = max(permutation_scores, key=lambda k: permutation_scores[k])
             selected = list(selected_key)
+            new_score = permutation_scores[selected_key]
+            existing = [embedding.get(_quotient_to_var(nq, k)) for k in range(tp)]
+            if any(v is None for v in existing):
+                # block not fully assigned yet: nothing to compare against, so accept
+                existing_score = new_score - 1
+            else:
+                existing_score = sum(
+                    int(target.has_edge(embedding[n], existing[k]))
+                    for k in range(tp)
+                    for n in source.neighbors(_quotient_to_var(nq, k))
+                    if n in embedding
+                )
 
-        embedding.update({(u, w, k, j, z): proposal for k, proposal in zip(range(tp), selected)})
+        if new_score > existing_score:
+            embedding.update(
+                {_quotient_to_var(nq, k): proposal for k, proposal in zip(range(tp), selected)}
+            )
 
     return embedding
+
+
+def _rail_nodes(m: int, family: GraphFamily) -> Callable[[int, int, int], Iterator[tuple]]:
+    """Generate the nodes in a rail by family and rail index."""
+    match family:
+        case "chimera":
+
+            def to_nodes(u: int, w: int, k: int) -> Iterator[tuple]:
+                for z in range(m):
+                    yield (w * u + z * (1 - u), w * (1 - u) + z * u, u, k)
+
+        case "zephyr":
+
+            def to_nodes(u: int, w: int, k: int) -> Iterator[tuple]:
+                for j in range(2):
+                    for z in range(m):
+                        yield (u, w, k, j, z)
+
+        case "pegasus":
+
+            def to_nodes(u: int, w: int, k: int) -> Iterator[tuple]:
+                for z in range(m - 1):
+                    yield (u, w // 6, 2 * (w % 6) + k, z)
+
+        case _:
+            raise ValueError(f"Unknown rails for {family}")
+    return to_nodes
 
 
 def _rail_search(
     source: nx.Graph,
     target: nx.Graph,
-    embedding: dict[tuple[int, int, int, int, int], tuple[int, int, int, int, int]],
+    embedding: dict[tuple, tuple],
     *,
     expand_boundary_search: bool = True,
     ksymmetric: bool = False,
     yield_type: YieldType = "edge",
-) -> dict[tuple[int, int, int, int, int], tuple[int, int, int, int, int]]:
-    r"""Greedy rail-level quotient search over Zephyr rails.
+) -> dict[tuple, tuple]:
+    r"""Greedy rail-level quotient search for Zephyr, Chimera and Pegasus graphs.
 
-    A Zephyr rail is indexed by :math:`(u, w, k)` and contains nodes
-    :math:`(u, w, k, j, z)` for :math:`j \in \{0,1\}` and :math:`z \in \{0,\dots,m-1\}`.
+    Implementation status: rail-level search supports Zephyr, Chimera, and Pegasus coordinate
+    families.
 
-    For fixed orientation and column :math:`(u, w)`, define the source rail family
+    Rails are connected components that consist of connected node sequences of the same orientation:
+    vertical (u=0) or horizontal (u=1) qubits. After removal of internal edges (those that connect
+    qubits of differing orientation) rails are disconnected graph components.
+
+    Rails are indexed by :math:`(u, w, k)`, where ``u`` denotes ``orientation`` and ``w`` denotes
+    ``orthogonal_displacement``. For Zephyr these match the standard coordinate system.
+    Zephyr rails contain all qubits (u, w, k, *, *).
+    Chimera rails contain (*, w, u, k) for u=0, (w, *, u, k) for u=1.
+    Pegasus rails contain (u, w//6, (2 w)%12 + k, *)
+
+    Rails that differ only in the k index are related by automorphism in the fully-yielded graph.
+    This code greedily searches for a mapping (1:1 embedding) of rails on the source graph to rails on the larger graph
+    in order to maximize some objective outcome like edge-yield.
+
+    The following description applies to Zephyr, but generalizes qualitatively to Chimera and Pegasus
+    graphs:
 
     .. math::
 
@@ -508,7 +629,7 @@ def _rail_search(
 
     The search chooses :math:`t_p` target rails for each family :math:`\mathcal{R}^{S}_{u,w}`
     from candidate rails optionally augmented at boundaries (:math:`w=0` and :math:`w=2m`) using
-    adjacent interior columns.
+    adjacent interior perpendicular block offsets.
 
     Let the target rail indexed by :math:`(u, w_t, k_t)` be
 
@@ -559,13 +680,12 @@ def _rail_search(
     each source rail.
 
     Args:
-        source: Coordinate-labeled source Zephyr graph. Each coordinate node is a
-            5-tuple ``(u, w, k, j, z)``.
-        target: Coordinate-labeled target Zephyr graph. Each coordinate node is a
-            5-tuple ``(u, w, k, j, z)``.
+        source: Coordinate-labeled source graph.
+        target: Coordinate-labeled target graph.
         embedding: Current mapping, updated in-place.
-        expand_boundary_search: If ``True``, include adjacent-column rail proposals when
-            :math:`w` is at a boundary. Defaults to ``True``.
+        expand_boundary_search: If ``True``, include adjacent rail
+            proposals when :math:`w` is at a boundary. Defaults to ``True``. Boundary expansion
+            is only relevant for Zephyr, it is ignored for other graph families.
         ksymmetric: If ``True``, treat source :math:`k` order as interchangeable when scoring
             rails. Defaults to ``False``.
         yield_type: ``"node"``, ``"edge"``, or ``"rail-edge"``. Defaults to ``"edge"``.
@@ -575,41 +695,58 @@ def _rail_search(
 
     Raises:
         ValueError: If duplicate target assignments are produced.
+        ValueError: If graph family is unknown.
     """
+
+    expand_boundary_search = expand_boundary_search and source.graph["family"] == "zephyr"
     m = source.graph["rows"]
-    tp = source.graph["tile"]
-    t = target.graph["tile"]
+    match source.graph["family"]:
+        case "pegasus":
+            # Only non-trivial case: contraction of odd-couplers.
+            u_index = 0
+            tp = 1
+            t = 2
+            num_orthogonal_displacements = 6 * m
+        case "zephyr":
+            u_index = 0
+            tp = source.graph["tile"]
+            t = target.graph["tile"]
+            num_orthogonal_displacements = 2 * m + 1
+        case "chimera":
+            u_index = 2
+            tp = source.graph["tile"]
+            t = target.graph["tile"]
+            num_orthogonal_displacements = m
+        case _:
+            raise ValueError("unknown graph family")
+    rail_nodes = _rail_nodes(m, source.graph["family"])
+    uw_iterator = list(itertools.product(range(2), range(num_orthogonal_displacements)))
 
     if yield_type == "node":
         rail_score = {
-            (u, w, k): sum(target.has_node((u, w, k, j, z)) for j in range(2) for z in range(m))
-            for u in range(2)
-            for w in range(2 * m + 1)
+            (u, w, k): sum(target.has_node(node) for node in rail_nodes(u, w, k))
+            for u, w in uw_iterator
             for k in range(t)
         }
     else:
         # Precompute per-rail edge number for fast proposal scoring.
         rail_score = {
-            (u, w, k): target.subgraph(
-                {(u, w, k, j, z) for j in range(2) for z in range(m)}
-            ).number_of_edges()
-            for u in range(2)
-            for w in range(2 * m + 1)
+            (u, w, k): target.subgraph({node for node in rail_nodes(u, w, k)}).number_of_edges()
+            for u, w in uw_iterator
             for k in range(t)
         }
 
     # when optimising for edges, we consider all edges that do not share the same orientation
     source_external_edges = (
-        source.edge_subgraph({e for e in source.edges() if e[0][0] != e[1][0]})
-        if "edge" in yield_type
+        source.edge_subgraph({e for e in source.edges() if e[0][u_index] != e[1][u_index]}).copy()
+        if yield_type in ("edge", "rail-edge")
         else None
     )
-
+    if source_external_edges is not None:
+        source_external_edges.add_nodes_from(source.nodes())  # Pathological edge case
     if expand_boundary_search:
-        uw_iterator = itertools.product(range(2), list(range(1, 2 * m)) + [0, 2 * m])
+        uw_iterator = list(itertools.product(range(2), list(range(1, 2 * m)) + [0, 2 * m]))
         ksymmetric_original = ksymmetric
-    else:
-        uw_iterator = itertools.product(range(2), range(2 * m + 1))
 
     for u, w in uw_iterator:
         # rail proposals preserve orientation in the target graph and only move in (w, k) quotient
@@ -631,22 +768,17 @@ def _rail_search(
             if yield_type in ("node", "rail-edge"):
                 counts = [rail_score[(u, w_t, k_t)] for w_t, k_t in proposals]
             else:
-                # the other only possibility is that yield_type == "edge". The following check is
-                # just to avoid linter complaint about source_external_edges being possibly None.
-                if source_external_edges is None:
-                    raise ValueError("internal error: missing external edge subgraph")
                 counts = [
                     rail_score[(u, w_t, k_t)]
                     + sum(
-                        int(target.has_edge(embedding[n_s], (u, w_t, k_t, j, z)))
-                        for j in range(2)
-                        for z in range(m)
-                        # n_s will be nodes in the source graph with a different orientation
+                        int(target.has_edge(embedding[neigh_r], n))
+                        for n, n_s in zip(rail_nodes(u, w_t, k_t), rail_nodes(u, w, 0))
+                        # neigh_r will be nodes in the source graph with a different orientation
                         # to the current rail, that are neighbours of nodes in the current rail.
                         # Note that we pick k=0 because ksymmetric means that all k indices in the
                         # source rail are interchangeable, so we can just look at one of them.
-                        for n_s in source_external_edges.neighbors((u, w, 0, j, z))
-                        if n_s in embedding
+                        for neigh_r in source_external_edges.neighbors(n_s)
+                        if neigh_r in embedding
                     )
                     for w_t, k_t in proposals
                 ]
@@ -655,36 +787,32 @@ def _rail_search(
             # Apply chosen rails to all nodes in the quotient rail block.
             embedding.update(
                 {
-                    (u, w, k, j, z): (u,) + proposals[p_indices[k]] + (j, z)
+                    n1: n2
                     for k in range(tp)
-                    for j in range(2)
-                    for z in range(m)
+                    for n1, n2 in zip(rail_nodes(u, w, k), rail_nodes(u, *proposals[p_indices[k]]))
                 }
             )
         else:
             # this path is activated when ksymmetric is False and yield_type is either "edge" or
             # "rail-edge".
-            if source_external_edges is None:
-                raise ValueError("internal error: missing external edge subgraph")
+
             permutation_scores = {
                 proposal_perm: sum(rail_score[(u,) + proposal] for proposal in proposal_perm)
                 + sum(
-                    int(target.has_edge(embedding[n_s], (u,) + proposal + (j, z)))
+                    int(target.has_edge(embedding[n_neigh], n))
                     for k_s, proposal in enumerate(proposal_perm)
-                    for j in range(2)
-                    for z in range(m)
-                    for n_s in source_external_edges.neighbors((u, w, k_s, j, z))
-                    if n_s in embedding
+                    for n, n_s in zip(rail_nodes(u, *proposal), rail_nodes(u, w, k_s))
+                    for n_neigh in source_external_edges.neighbors(n_s)
+                    if n_neigh in embedding
                 )
                 for proposal_perm in itertools.permutations(proposals, tp)
             }
             selected = max(permutation_scores, key=lambda k: permutation_scores[k])
             embedding.update(
                 {
-                    (u, w, k, j, z): (u,) + selected[k] + (j, z)
+                    n_s: n_t
                     for k in range(tp)
-                    for j in range(2)
-                    for z in range(m)
+                    for n_s, n_t in zip(rail_nodes(u, w, k), rail_nodes(u, *selected[k]))
                 }
             )
 
@@ -694,49 +822,60 @@ def _rail_search(
     return embedding
 
 
-def zephyr_quotient_search(
+def greedy_quotient_sublattice_mapping(
     source: nx.Graph,
     target: nx.Graph,
     *,
-    quotient_search: QuotientSearchType = "by_quotient_rail",
-    embedding: dict[tuple[int, int, int, int, int], tuple[tuple[int, int, int, int, int], ...]] | None = None,
+    search_strategy: SearchStrategy = "by_quotient_rail",
+    embedding: EmbeddingMapping | None = None,
     expand_boundary_search: bool = True,
     ksymmetric: bool = False,
     yield_type: YieldType = "edge",
-) -> tuple[dict[tuple[int, int, int, int, int], tuple[tuple[int, int, int, int, int], ...]], ZephyrSearchMetadata]:
-    r"""Compute a high-yield Zephyr-to-Zephyr embedding.
+) -> tuple[EmbeddingMapping, QuotientSearchMetadata]:
+    r"""Compute a high-yield quotient embedding for supported D-Wave graph families.
 
-    This routine starts from a source Zephyr graph with ``m`` rows and ``tp`` tiles,
-    and maps it into a target Zephyr graph with the same ``m`` rows and ``t >= tp``
-    tiles. It is designed for defective targets where a direct identity map may lose
+    This routine starts from a source graph with ``m`` rows and tile size ``tp``,
+    and maps it into a target graph with the same ``m`` rows and tile size ``t >= tp``.
+    It is designed for defective targets where a direct identity map may lose
     nodes or edges. Since a greedy method is used for embedding search, it is possible it fails to
     find a 1:1 embedding where one is viable. A complete method such as
-    :code:``minorminer.subgraph.find_subgraph`` may be more appropriate in a scenario such as this,
+    ``minorminer.subgraph.find_subgraph`` may be more appropriate in a scenario such as this,
     especially with customization of parameters to the target families. Similarly, when defect rates
-    are high direct use of :code:``minorminer.find_embedding`` may be a more efficient strategy.
+    are high direct use of the ``minorminer.find_embedding`` heuristic may be a more efficient
+    strategy (it will typically return a 1-to-many embedding in such cases).
 
-    The search is organized around the **quotient graph** of the Zephyr topology, formed by
+    The quotient construction and greedy update rules in this implementation are based on Zephyr,
+    Pegasus or Chimera coordinate blocks presented in the D-Wave networkx format.
+
+    The search is organized around the **quotient graph** of the topology, formed by
     contracting fine-grained coordinate indices so that each equivalence class maps to a single
     quotient node. Two coarsenings are used:
 
     - **Quotient node** block :math:`(u, w, j, z)`: groups the ``tp`` source nodes that share
-      orientation ``u``, column ``w``, intra-cell index ``j``, and row ``z`` but differ in
-      tile index :math:`k \in \{0, \dots, tp-1\}`.
+      orientation ``u``, perpendicular block offset ``w``, shift identifier ``j``, and parallel
+      tile offset ``z`` but differ in qubit index :math:`k \in \{0, \dots, tp-1\}`.
     - **Quotient rail** block :math:`(u, w)`: groups all :math:`2 m \cdot tp` nodes that share
-      orientation ``u`` and column ``w`` (i.e. a whole Zephyr rail family) before any
-      :math:`(k, j, z)` variation.
+      orientation ``u`` and perpendicular block offset ``w`` (i.e. a whole Zephyr rail family)
+      before any :math:`(k, j, z)` variation.
 
-    The function can be used in (1) node-level mode (``quotient_search='by_quotient_node'``), where
+    The function can be used in (1) node-level mode (``search_strategy='by_quotient_node'``), where
     each quotient node block :math:`(u,w,j,z)` is optimized by choosing target candidates with the
     same :math:`(u,w,j,z)` and selecting the highest-yield proposals; (2) rail-level mode
-    (``quotient_search='by_quotient_rail'``): optimise each quotient rail block :math:`(u,w,:)` by
-    selecting rails :math:`(u,w_t,k_t)` that maximise yield.; and (3) hybrid mode
-    (``quotient_search='by_rail_then_node'``): rail search followed by node refinement.
+    (``search_strategy='by_quotient_rail'``): optimise each quotient rail block :math:`(u,w,:)` by
+    selecting rails :math:`(u,w_t,k_t)` that maximise yield; and (3) hybrid mode
+    (``search_strategy='by_rail_then_node'``): rail search followed by node refinement.
 
-    When ``expand_boundary_search=True``, boundary columns ``w=0`` and ``w=2m`` are augmented using
-    proposals drawn from adjacent internal columns. Whenever this behaviour is activated, nodes from
-    the internal columns are assigned first, so that the unassigned nodes in the internal columns
-    adjacent to the boundaries can be considered as proposals when optimising the boundary columns.
+    Family-specific support status:
+        - Zephyr and Chimera: support all three search strategies.
+        - Pegasus: supports all three strategies in the implemented quotient setting
+            (``tp=1``, ``t=2``).
+
+    When ``expand_boundary_search=True``, boundary perpendicular block offsets ``w=0`` and
+    ``w=2m`` are augmented using proposals drawn from adjacent internal perpendicular block
+    offsets. Whenever this behaviour is activated, nodes from the internal perpendicular block
+    offsets are assigned first, so that the unassigned nodes in the internal perpendicular block
+    offsets adjacent to the boundaries can be considered as proposals when optimising the
+    boundary perpendicular block offsets.
 
     Yield types control what the greedy search tries to preserve. ``"node"`` tries to place as
     many source nodes as possible onto target nodes that actually exist. ``"edge"`` tries to
@@ -745,28 +884,33 @@ def zephyr_quotient_search(
     runs afterward it switches to ordinary edge-preservation scoring. The final yield for both
     ``"edge"`` and ``"rail-edge"`` is reported as a number of preserved source edges.
 
+    Multi-family API note: this function accepts Zephyr/Pegasus/Chimera graph metadata and
+    coordinate-form embedding validation at the API boundary. Strategy coverage is implemented for
+    Zephyr, Chimera, and Pegasus (with the Pegasus quotient-search constraints above).
+
     Args:
-        source: Zephyr source graph (linear or coordinate labels).
-        target: Zephyr target graph (linear or coordinate labels).
-        quotient_search: Search strategy. One of ``'by_quotient_rail'``,
+        source: Source graph (linear or coordinate labels) from a supported D-Wave topology
+            family: ``'zephyr'``, ``'pegasus'``, or ``'chimera'``.
+        target: Target graph (linear or coordinate labels) from a supported D-Wave topology
+            family: ``'zephyr'``, ``'pegasus'``, or ``'chimera'``.
+        search_strategy: Search strategy. One of ``'by_quotient_rail'``,
             ``'by_quotient_node'``, or ``'by_rail_then_node'``. See full docstrings for a
             description of these. Defaults to ``'by_quotient_rail'``.
         embedding: Optional initial one-to-one chain mapping. If omitted,
             the identity on source coordinate indices is used (wrapped in singleton chains).
             Defaults to ``None``. This must be a chain mapping where each source node maps to
-            a tuple of one or more target nodes (e.g., ``{source_node: (target_node,)}`` for
-            singleton chains). In coordinate form, each node is the 5-tuple
-            ``(u, w, k, j, z)``.
+            a singleton tuple target chain, e.g. ``{source_node: (target_node,)}``.
         expand_boundary_search: Enable additional boundary proposals. Defaults to ``True``.
         ksymmetric: Assume source ``k`` ordering can be treated symmetrically during greedy
-            selection when valid. Defaults to ``False``.
+            selection when valid. This is an approximation: if it fails to improve the
+            objective the starting embedding is returned. Defaults to ``False``.
         yield_type: Optimization objective: ``'node'``, ``'edge'``, or ``'rail-edge'``.
             See full docstrings for a description of these. Defaults to ``'edge'``.
 
     Returns:
         A pruned one-to-one chain embedding of the form ``source_node -> (target_node,)`` (singleton
         chains) that contains only mappings whose target node exists in the target, and a
-        :class:`ZephyrSearchMetadata` namedtuple with fields ``max_num_yielded``,
+        :class:`QuotientSearchMetadata` namedtuple with fields ``max_num_yielded``,
         ``starting_num_yielded``, and ``final_num_yielded``.
 
     .. note::
@@ -778,11 +922,11 @@ def zephyr_quotient_search(
         .. code-block:: python
 
             import networkx as nx
-            from dwave.graphs import zephyr_graph
+            import dwave.graphs as dnx
             from minorminer.utils.parallel_embeddings import find_sublattice_embeddings
 
             # Build an mp-row Zephyr tile and locate it in the original target.
-            tile = zephyr_graph(mp, target.graph["tile"], coordinates=True)
+            tile = dnx.zephyr_graph(mp, target.graph["tile"], coordinates=True)
             tile_embs = find_sublattice_embeddings(
                 S=tile,
                 T=target,
@@ -801,7 +945,7 @@ def zephyr_quotient_search(
                 target_mp.graph.update(family="zephyr", rows=mp, tile=target.graph["tile"],
                                        labels="coordinate")
 
-                emb_mp, metadata = zephyr_quotient_search(source, target_mp)
+                emb_mp, metadata = greedy_quotient_sublattice_mapping(source, target_mp)
 
                 # Map the final embedding back to the original target labels.
                 emb_in_original_target = {
@@ -810,12 +954,12 @@ def zephyr_quotient_search(
                 }
 
         If you want to refine a non-full-yield result with an external solver, run
-        :func:`zephyr_quotient_search` first and only call the refinement routine when
+        :func:`greedy_quotient_sublattice_mapping` first and only call the refinement routine when
         ``metadata.final_num_yielded < metadata.max_num_yielded``.
 
         .. code-block:: python
 
-            emb, metadata = zephyr_quotient_search(source, target, yield_type="edge")
+            emb, metadata = greedy_quotient_sublattice_mapping(source, target, yield_type="edge")
             if metadata.final_num_yielded < metadata.max_num_yielded:
                 import minorminer
 
@@ -830,19 +974,41 @@ def zephyr_quotient_search(
 
     _validate_graph_inputs(source, target)
     m, tp, t = _extract_graph_properties(source, target)
-    _validate_search_parameters(quotient_search, yield_type, embedding)
 
-    # Make sure source and target are in coordinate form (5-tuples)
-    _source, source_nodes, to_source = _normalize_coordinate_source(source, m, tp)
-    _target, to_target = _normalize_coordinate_target(target, m, t)
-    target_nodeset = set(_target.nodes())
+    _validate_search_parameters(
+        search_strategy,
+        yield_type,
+        embedding,
+        source_family=source.graph["family"],
+        target_family=target.graph["family"],
+        source_labels=source.graph["labels"],
+        target_labels=target.graph["labels"],
+    )
+    # Make sure source and target are in coordinate form (tuples)
+    _source, to_source = _normalize_coordinate(source, m, tp, add_singleton_nodes=True)
+    _target, to_target = _normalize_coordinate(target, m, t)
 
     if embedding is None:
         # Start with the identity mapping
-        working_embedding = {n: n for n in source_nodes}
+        working_embedding = {n: n for n in _source.nodes()}
     else:
-        # Convert chain format to internal single-node format
-        working_embedding = {k: v[0] for k, v in embedding.items()}
+        # Convert chain format in the input label format to internal single-node
+        # coordinate format. Target nodes absent from the (defective) target are allowed.
+        source_to_coordinate = graph_label_mapping(
+            source.graph["family"],
+            get_graph_shape(source),
+            source.graph["labels"],
+            "coordinate",
+        )
+        target_to_coordinate = graph_label_mapping(
+            target.graph["family"],
+            get_graph_shape(target),
+            target.graph["labels"],
+            "coordinate",
+        )
+        working_embedding = {
+            source_to_coordinate(k): target_to_coordinate(v[0]) for k, v in embedding.items()
+        }
 
     if yield_type == "node":
         max_num_yielded = source.number_of_nodes()
@@ -861,16 +1027,17 @@ def zephyr_quotient_search(
 
     full_yield = max_num_yielded == num_yielded
     starting_yield = num_yielded
+    starting_embedding = dict(working_embedding)
 
     if not full_yield:
-        supplement = quotient_search == "by_rail_then_node"
+        supplement = search_strategy == "by_rail_then_node"
 
-        if quotient_search == "by_quotient_rail" or supplement:
+        if search_strategy == "by_quotient_rail" or supplement:
             working_embedding = _rail_search(
                 source=_source,
                 target=_target,
                 embedding=working_embedding,
-                # if quotient_search is by_rail_then_node, we expand boundary search only in the
+                # if search_strategy is by_rail_then_node, we expand boundary search only in the
                 # node search, and disable it in the rail search:
                 expand_boundary_search=((not supplement) and expand_boundary_search),
                 ksymmetric=ksymmetric,
@@ -885,7 +1052,7 @@ def zephyr_quotient_search(
                     ksymmetric=False,
                     yield_type=yield_type,
                 )
-        elif quotient_search == "by_quotient_node":
+        elif search_strategy == "by_quotient_node":
             working_embedding = _node_search(
                 source=_source,
                 target=_target,
@@ -910,13 +1077,22 @@ def zephyr_quotient_search(
         full_yield = max_num_yielded == num_yielded
 
         if num_yielded < starting_yield:
-            raise ValueError("Greedy quotient search reduced the objective value")
+            if not ksymmetric:
+                raise ValueError(
+                    "Greedy quotient search reduced the objective value: "
+                    f"{yield_type}: {num_yielded} < {starting_yield} for {search_strategy}"
+                )
+            # ksymmetric scoring is an approximation that can fail to improve the exact
+            # objective, in which case the starting embedding is returned.
+            working_embedding = starting_embedding
+            num_yielded = starting_yield
+            full_yield = max_num_yielded == num_yielded
 
     # If there are unfeasible mappings to target nodes, the final working_embedding might contain
     # entries that map to non-existent target nodes. We prune those out before returning the final
     # embedding:
     pruned_embedding = {
-        to_source(k): to_target(v) for k, v in working_embedding.items() if v in target_nodeset
+        to_source(k): to_target(v) for k, v in working_embedding.items() if v in _target.nodes()
     }
 
     # Convert to chain format for return value
@@ -925,7 +1101,7 @@ def zephyr_quotient_search(
     if full_yield and yield_type != "node":
         verify_embedding(emb=pruned_embedding, source=source, target=target)
 
-    metadata = ZephyrSearchMetadata(
+    metadata = QuotientSearchMetadata(
         max_num_yielded=max_num_yielded,
         starting_num_yielded=starting_yield,
         final_num_yielded=num_yielded,
