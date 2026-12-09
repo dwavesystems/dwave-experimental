@@ -529,7 +529,11 @@ def _node_search(
             selected = [proposals[idx] for idx in top_indices]
             new_score = sum(counts[idx] for idx in top_indices)
             existing = [embedding.get(_quotient_to_var(nq, k)) for k in range(tp)]
-            existing_score = sum(_score(v) for v in existing if v is not None)
+            if any(v is None for v in existing):
+                # block not fully assigned yet: nothing to compare against, so accept
+                existing_score = new_score - 1
+            else:
+                existing_score = sum(_score(v) for v in existing)
         else:
             # Nodes with different k indices in the source block are not interchangeable, so we
             # evaluate all permutations of the proposals:
@@ -988,18 +992,22 @@ def greedy_quotient_sublattice_mapping(
     _source, to_source = _normalize_coordinate(source, m, tp, add_singleton_nodes=True)
     _target, to_target = _normalize_coordinate(target, m, t)
 
+    source_to_coordinate = graph_label_mapping(
+        source.graph["family"],
+        get_graph_shape(source),
+        source.graph["labels"],
+        "coordinate",
+    )
+    # _source is padded with singleton nodes absent from the user's source; only the user's nodes
+    # count towards the yield and appear in the returned embedding.
+    source_nodes = {source_to_coordinate(n) for n in source.nodes()}
+
     if embedding is None:
         # Start with the identity mapping
         working_embedding = {n: n for n in _source.nodes()}
     else:
         # Convert chain format in the input label format to internal single-node
         # coordinate format. Target nodes absent from the (defective) target are allowed.
-        source_to_coordinate = graph_label_mapping(
-            source.graph["family"],
-            get_graph_shape(source),
-            source.graph["labels"],
-            "coordinate",
-        )
         target_to_coordinate = graph_label_mapping(
             target.graph["family"],
             get_graph_shape(target),
@@ -1014,7 +1022,7 @@ def greedy_quotient_sublattice_mapping(
         max_num_yielded = source.number_of_nodes()
         num_yielded = sum(
             _target.has_node(working_embedding[n])
-            for n in _source.nodes()
+            for n in source_nodes
             if n in working_embedding
         )
     else:
@@ -1065,7 +1073,7 @@ def greedy_quotient_sublattice_mapping(
         if yield_type == "node":
             num_yielded = sum(
                 _target.has_node(working_embedding[n])
-                for n in _source.nodes()
+                for n in source_nodes
                 if n in working_embedding
             )
         else:
@@ -1092,7 +1100,9 @@ def greedy_quotient_sublattice_mapping(
     # entries that map to non-existent target nodes. We prune those out before returning the final
     # embedding:
     pruned_embedding = {
-        to_source(k): to_target(v) for k, v in working_embedding.items() if v in _target.nodes()
+        to_source(k): to_target(v)
+        for k, v in working_embedding.items()
+        if k in source_nodes and v in _target.nodes()
     }
 
     # Convert to chain format for return value
