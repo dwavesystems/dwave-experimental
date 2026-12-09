@@ -917,7 +917,11 @@ def greedy_quotient_sublattice_mapping(
         :class:`QuotientSearchMetadata` namedtuple with fields ``max_num_yielded``,
         ``starting_num_yielded``, and ``final_num_yielded``.
 
-    .. note::
+    Raises:
+        ValueError: If ``expand_boundary_search=True`` for a Zephyr source with ``m=1``. In that
+            case both boundary offsets (``w=0`` and ``w=2``) borrow proposals from the same
+            internal offset (``w=1``) and can be assigned the same target rail, so the search
+            may fail or return a non-injective embedding. Use ``expand_boundary_search=False``.
         If you want to embed a Zephyr graph with parameter ``mp`` < ``m``, where ``m`` is the row
         count of the target, you can use
         ``minorminer.utils.parallel_embeddings.find_sublattice_embeddings`` to locate a compatible
@@ -946,8 +950,8 @@ def greedy_quotient_sublattice_mapping(
                 # Relabel to canonical mp coordinates expected by source/target metadata.
                 target_to_tile = {tgt: tile_n for tile_n, tgt in tile_to_target.items()}
                 target_mp = nx.relabel_nodes(target_mp, target_to_tile, copy=True)
-                target_mp.graph.update(family="zephyr", rows=mp, tile=target.graph["tile"],
-                                       labels="coordinate")
+                target_mp.graph.update(family="zephyr", rows=mp, columns=mp,
+                                       tile=target.graph["tile"], labels="coordinate")
 
                 emb_mp, metadata = greedy_quotient_sublattice_mapping(source, target_mp)
 
@@ -979,6 +983,12 @@ def greedy_quotient_sublattice_mapping(
     _validate_graph_inputs(source, target)
     m, tp, t = _extract_graph_properties(source, target)
 
+    if expand_boundary_search and source.graph["family"] == "zephyr" and m == 1:
+        raise ValueError(
+            "expand_boundary_search is not supported for Zephyr graphs with m=1: both boundary "
+            "offsets (w=0 and w=2) would borrow proposals from the same internal offset (w=1) "
+            "and can be assigned the same target rail. Set expand_boundary_search=False."
+        )
     _validate_search_parameters(
         search_strategy,
         yield_type,

@@ -625,6 +625,14 @@ class TestObjectiveRegressionGuard(unittest.TestCase):
         self.assertEqual(metadata.final_num_yielded, metadata.starting_num_yielded)
 
 
+class TestZephyrSingleRowBoundary(unittest.TestCase):
+    def test_boundary_search_with_m1_raises_value_error(self):
+        source = zephyr_graph(1, 1, coordinates=True)
+        target = zephyr_graph(1, 2, coordinates=True)
+        with self.assertRaisesRegex(ValueError, r"expand_boundary_search.*m=1"):
+            greedy_quotient_sublattice_mapping(source, target)
+
+
 class TestPegasusSource(unittest.TestCase):
     def test_full_pegasus_source_raises_value_error(self):
         source = pegasus_graph(3, coordinates=True)  # includes odd k indices
