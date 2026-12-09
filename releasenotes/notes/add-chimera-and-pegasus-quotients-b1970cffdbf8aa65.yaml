@@ -7,7 +7,8 @@ features:
     search strategies; Pegasus is supported for single-rail (even ``k``) source graphs
     searched in a target with the full pair of rails (``tp=1``, ``t=2``).
   - |
-    Upgrade the quotient search example, ``fully_yielded_zephyr_subgraph.py``, to
+    Upgrade the quotient search example, formerly ``fully_yielded_zephyr_subgraph.py`` and now
+    renamed to ``examples/fully_yielded_processor_subgraph.py``, to
     demonstrate the search for Chimera, Pegasus and Zephyr graphs (selected with
     ``--family``) with defects present in the target, to plot the graphs, quotient
     structure and embeddings found, and to compare with the complete method
@@ -20,6 +21,14 @@ upgrade:
     namedtuple has been renamed to ``QuotientSearchMetadata``. The module
     ``dwave.experimental.embedding_methods.zephyr_quotient_embedding_search`` has
     been renamed to ``dwave.experimental.embedding_methods.quotient_embedding_search``.
+  - |
+    Files have been renamed to reflect the generalization beyond Zephyr:
+    ``dwave/experimental/embedding_methods/zephyr_quotient_embedding_search.py`` to
+    ``dwave/experimental/embedding_methods/quotient_embedding_search.py``,
+    ``tests/test_zephyr_quotient_embedding_search.py`` to
+    ``tests/test_quotient_search.py``, and
+    ``examples/fully_yielded_zephyr_subgraph.py`` to
+    ``examples/fully_yielded_processor_subgraph.py``.
   - |
     The source and target graphs must now be of the same family (Zephyr, Chimera or
     Pegasus) and have matching square grid parameters, i.e., ``rows`` and ``columns``
