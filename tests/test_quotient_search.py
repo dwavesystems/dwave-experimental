@@ -29,6 +29,7 @@ from dwave.experimental.embedding_methods import greedy_quotient_sublattice_mapp
 from dwave.experimental.embedding_methods.quotient_embedding_search import (
     QuotientSearchMetadata,
     _node_search,
+    _max_weight_assignment,
     _normalize_coordinate,
     _rail_nodes,
     _rail_search,
@@ -623,6 +624,21 @@ class TestObjectiveRegressionGuard(unittest.TestCase):
             )
         self.assertEqual(embedding, starting_embedding)
         self.assertEqual(metadata.final_num_yielded, metadata.starting_num_yielded)
+
+
+class TestMaxWeightAssignment(unittest.TestCase):
+    def test_matches_brute_force(self):
+        rng = np.random.default_rng(0)
+        for n, m in [(1, 1), (2, 2), (2, 5), (4, 4), (4, 8), (3, 7)]:
+            for _ in range(25):
+                scores = rng.integers(0, 6, size=(n, m))
+                assignment = _max_weight_assignment(scores)
+                self.assertEqual(len(set(assignment)), n)
+                best = max(
+                    sum(scores[k, c] for k, c in enumerate(cols))
+                    for cols in itertools.permutations(range(m), n)
+                )
+                self.assertEqual(sum(scores[k, c] for k, c in enumerate(assignment)), best)
 
 
 class TestZephyrSingleRowBoundary(unittest.TestCase):

@@ -343,6 +343,59 @@ def _boundary_proposals(
     return all_target_coordinates.difference(used_coordinates)
 
 
+def _max_weight_assignment(scores: np.ndarray) -> list[int]:
+    """Assign each row of ``scores`` to a distinct column, maximizing the total score.
+
+    This is the Hungarian algorithm (Jonker-Volgenant style shortest augmenting paths), which
+    solves the rectangular assignment problem in :math:`O(n^2 m)` time for an ``n x m`` matrix
+    with ``n <= m``, avoiding enumeration of all permutations.
+
+    Args:
+        scores: Array of shape ``(n, m)`` with ``n <= m``.
+
+    Returns:
+        List of length ``n`` giving the column assigned to each row.
+    """
+    cost = -np.asarray(scores, dtype=float)
+    n, m = cost.shape
+    # 1-indexed potentials, with row/column 0 acting as sentinels
+    u = np.zeros(n + 1)
+    v = np.zeros(m + 1)
+    row_of_col = np.zeros(m + 1, dtype=int)
+    way = np.zeros(m + 1, dtype=int)
+    for i in range(1, n + 1):
+        row_of_col[0] = i
+        j0 = 0
+        min_v = np.full(m + 1, np.inf)
+        used = np.zeros(m + 1, dtype=bool)
+        while True:
+            used[j0] = True
+            i0 = row_of_col[j0]
+            reduced = cost[i0 - 1] - u[i0] - v[1:]
+            free = ~used[1:]
+            improved = free & (reduced < min_v[1:])
+            min_v[1:][improved] = reduced[improved]
+            way[1:][improved] = j0
+            candidates = np.where(free, min_v[1:], np.inf)
+            j1 = int(np.argmin(candidates)) + 1
+            delta = candidates[j1 - 1]
+            u[row_of_col[used]] += delta
+            v[used] -= delta
+            min_v[~used] -= delta
+            j0 = j1
+            if row_of_col[j0] == 0:
+                break
+        while j0 != 0:
+            j1 = way[j0]
+            row_of_col[j0] = row_of_col[j1]
+            j0 = j1
+    assignment = [0] * n
+    for j in range(1, m + 1):
+        if row_of_col[j] != 0:
+            assignment[row_of_col[j] - 1] = j - 1
+    return assignment
+
+
 def _node_search(
     source: nx.Graph,
     target: nx.Graph,
@@ -535,20 +588,25 @@ def _node_search(
             else:
                 existing_score = sum(_score(v) for v in existing)
         else:
-            # Nodes with different k indices in the source block are not interchangeable, so we
-            # evaluate all permutations of the proposals:
-            permutation_scores = {
-                proposal_perm: sum(
-                    int(target.has_edge(embedding[n], proposal_perm[k]))
+            # Nodes with different k indices in the source block are not interchangeable. The score
+            # is a sum over k of a term depending only on (k, proposal), so the best assignment of
+            # proposals to k indices is found by solving an assignment problem:
+            score_matrix = np.array(
+                [
+                    [
+                        sum(
+                            int(target.has_edge(embedding[n], proposal))
+                            for n in source.neighbors(_quotient_to_var(nq, k))
+                            if n in embedding
+                        )
+                        for proposal in proposals
+                    ]
                     for k in range(tp)
-                    for n in source.neighbors(_quotient_to_var(nq, k))
-                    if n in embedding
-                )
-                for proposal_perm in itertools.permutations(proposals, tp)
-            }
-            selected_key = max(permutation_scores, key=lambda k: permutation_scores[k])
-            selected = list(selected_key)
-            new_score = permutation_scores[selected_key]
+                ]
+            )
+            assignment = _max_weight_assignment(score_matrix)
+            selected = [proposals[j] for j in assignment]
+            new_score = int(sum(score_matrix[k, j] for k, j in enumerate(assignment)))
             existing = [embedding.get(_quotient_to_var(nq, k)) for k in range(tp)]
             if any(v is None for v in existing):
                 # block not fully assigned yet: nothing to compare against, so accept
@@ -664,8 +722,8 @@ def _rail_search(
         + \sum \mathbf{1}[\text{external source edge maps to a target edge}].
 
     Depending on ``ksymmetric``, the algorithm either selects the top :math:`t_p` rail proposals by
-    score (treating source :math:`k` order as interchangeable), or evaluates permutations assigning
-    proposal rails to source indices :math:`k_s \in \{0,\dots,t_p-1\}`.
+    score (treating source :math:`k` order as interchangeable), or solves an assignment problem
+    mapping proposal rails to source indices :math:`k_s \in \{0,\dots,t_p-1\}`.
 
     Yield types in this rail-level search are interpreted as follows: ``"node"`` scores each
     proposal rail by the number of present target nodes in that rail. ``"edge"`` prefers rails
@@ -800,18 +858,24 @@ def _rail_search(
             # this path is activated when ksymmetric is False and yield_type is either "edge" or
             # "rail-edge".
 
-            permutation_scores = {
-                proposal_perm: sum(rail_score[(u,) + proposal] for proposal in proposal_perm)
-                + sum(
-                    int(target.has_edge(embedding[n_neigh], n))
-                    for k_s, proposal in enumerate(proposal_perm)
-                    for n, n_s in zip(rail_nodes(u, *proposal), rail_nodes(u, w, k_s))
-                    for n_neigh in source_external_edges.neighbors(n_s)
-                    if n_neigh in embedding
-                )
-                for proposal_perm in itertools.permutations(proposals, tp)
-            }
-            selected = max(permutation_scores, key=lambda k: permutation_scores[k])
+            # The score is a sum over source rails k_s of a term depending only on (k_s, proposal),
+            # so the best assignment is found by solving an assignment problem.
+            score_matrix = np.array(
+                [
+                    [
+                        rail_score[(u,) + proposal]
+                        + sum(
+                            int(target.has_edge(embedding[n_neigh], n))
+                            for n, n_s in zip(rail_nodes(u, *proposal), rail_nodes(u, w, k_s))
+                            for n_neigh in source_external_edges.neighbors(n_s)
+                            if n_neigh in embedding
+                        )
+                        for proposal in proposals
+                    ]
+                    for k_s in range(tp)
+                ]
+            )
+            selected = [proposals[j] for j in _max_weight_assignment(score_matrix)]
             embedding.update(
                 {
                     n_s: n_t
