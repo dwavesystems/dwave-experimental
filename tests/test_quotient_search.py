@@ -605,10 +605,10 @@ class TestRailHelpersDirect(unittest.TestCase):
 
 
 class TestObjectiveRegressionGuard(unittest.TestCase):
-    """Tests for the ValueError raised when greedy search reduces the objective
+    """Tests for the fallback to the starting embedding when greedy search reduces the objective
     value."""
 
-    def test_rail_search_regression_raises_value_error(self):
+    def test_rail_search_regression_returns_starting_embedding(self):
         source = zephyr_graph(3, 2, coordinates=True)
         target = zephyr_graph(3, 4, coordinates=True)
         # Provide a starting embedding with nonzero yield, then force the greedy
@@ -618,10 +618,11 @@ class TestObjectiveRegressionGuard(unittest.TestCase):
             "dwave.experimental.embedding_methods.quotient_embedding_search." "_rail_search",
             return_value={},
         ):
-            with self.assertRaisesRegex(
-                ValueError, r"Greedy quotient search reduced the objective value"
-            ):
-                greedy_quotient_sublattice_mapping(source, target, embedding=starting_embedding)
+            embedding, metadata = greedy_quotient_sublattice_mapping(
+                source, target, embedding=starting_embedding
+            )
+        self.assertEqual(embedding, starting_embedding)
+        self.assertEqual(metadata.final_num_yielded, metadata.starting_num_yielded)
 
 
 class TestPegasusSource(unittest.TestCase):

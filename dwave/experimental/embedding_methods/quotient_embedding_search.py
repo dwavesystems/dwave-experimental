@@ -1085,13 +1085,8 @@ def greedy_quotient_sublattice_mapping(
         full_yield = max_num_yielded == num_yielded
 
         if num_yielded < starting_yield:
-            if not ksymmetric:
-                raise ValueError(
-                    "Greedy quotient search reduced the objective value: "
-                    f"{yield_type}: {num_yielded} < {starting_yield} for {search_strategy}"
-                )
-            # ksymmetric scoring is an approximation that can fail to improve the exact
-            # objective, in which case the starting embedding is returned.
+            # The greedy proxy scores can fail to improve the exact objective (e.g. when the source
+            # is not pristine), in which case the starting embedding is returned.
             working_embedding = starting_embedding
             num_yielded = starting_yield
             full_yield = max_num_yielded == num_yielded
