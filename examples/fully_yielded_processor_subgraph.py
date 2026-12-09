@@ -174,6 +174,7 @@ def main(
         one_to_iterable=False,
         shuffle_colormap=False,
         node_color=node_color,
+        cmap=None,  # explicit node colors: avoids a matplotlib "cmap will be ignored" warning
     )
 
     print(
@@ -273,6 +274,7 @@ def main(
         one_to_iterable=True,
         shuffle_colormap=False,
         node_color=node_color,
+        cmap=None,
     )
 
     # map back to original target labels, which can be used as the effective embedding for the source
@@ -295,6 +297,7 @@ def main(
         one_to_iterable=True,
         shuffle_colormap=False,
         node_color=node_color,
+        cmap=None,
     )
     print(
         "Step 9: find_labeled_subgraph is an alternative subgraph "
@@ -323,6 +326,7 @@ def main(
             one_to_iterable=False,
             shuffle_colormap=False,
             node_color=node_color,
+            cmap=None,
         )
     else:
         raise ValueError("Failed to determine an embedding within the timeout")
