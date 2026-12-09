@@ -26,7 +26,7 @@ from minorminer.utils.parallel_embeddings import find_sublattice_embeddings
 from minorminer.utils.labeled_subgraph import find_labeled_subgraph
 
 from dwave.experimental.embedding_methods import greedy_quotient_sublattice_mapping
-from dwave.experimental.embedding_methods.quotient_embedding_search import _rail_nodes
+from dwave.experimental.embedding_methods.quotient_embedding_search import _family_geometry
 
 
 def main(
@@ -81,20 +81,11 @@ def main(
     target = graph_generator(*shape_t, coordinates=True)
     tile = graph_generator(*shape_s, coordinates=True)
 
-    _rail_nodes_s = _rail_nodes(m_s, family)
-    if family == "pegasus":
-        shape = (m_s,)
-        k_range = 2
-        w_range = m_s * 6
-    elif family == "chimera":
-        shape = (m_s, m_s, t)
-        k_range = shape_t[-1]
-        w_range = m_s
-    elif family == "zephyr":
-        shape = (m_s, t)
-        k_range = shape_t[-1]
-        w_range = 2 * m_s + 1
-
+    geometry = _family_geometry(family, m_s)
+    _rail_nodes_s = geometry.rail_nodes
+    w_range = geometry.num_w
+    k_range = geometry.tile_counts(t, t)[1]
+    shape = {"pegasus": (m_s,), "chimera": (m_s, m_s, t), "zephyr": (m_s, t)}[family]
     rail_edges = [tile.subgraph(_rail_nodes_s(0, w_range // 2, k)).edges for k in range(k_range)]
     all_edges_subgraph = tile.edge_subgraph(e for edge_set in rail_edges for e in edge_set)
     rail_nodes = set(all_edges_subgraph.nodes())

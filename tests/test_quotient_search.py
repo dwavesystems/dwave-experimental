@@ -28,10 +28,10 @@ from dwave.graphs import (
 from dwave.experimental.embedding_methods import greedy_quotient_sublattice_mapping
 from dwave.experimental.embedding_methods.quotient_embedding_search import (
     QuotientSearchMetadata,
-    _node_search,
+    _family_geometry,
     _max_weight_assignment,
+    _node_search,
     _normalize_coordinate,
-    _rail_nodes,
     _rail_search,
 )
 
@@ -541,7 +541,7 @@ class TestNodeSearchDirect(unittest.TestCase):
     def test_mismatched_family_raises_value_error(self):
         source = zephyr_graph(3, 2, coordinates=True)
         target = chimera_graph(3, t=4, coordinates=True)
-        with self.assertRaisesRegex(ValueError, r"source and target families should be matched"):
+        with self.assertRaisesRegex(ValueError, r"target graph should be the same family"):
             _node_search(source, target, embedding={})
 
     def test_mismatched_grid_parameters_raises_value_error(self):
@@ -556,7 +556,7 @@ class TestNodeSearchDirect(unittest.TestCase):
         source = chimera_graph(3, t=2, coordinates=True)
         target = chimera_graph(3, t=4, coordinates=True)
         source.graph["family"] = target.graph["family"] = "unsupported_family"
-        with self.assertRaisesRegex(ValueError, r"Unknown family"):
+        with self.assertRaisesRegex(ValueError, r"Unknown graph family"):
             _node_search(source, target, embedding={}, expand_boundary_search=False)
 
     def test_edge_yield_asymmetric_assigns_unassigned_blocks(self):
@@ -579,17 +579,17 @@ class TestNodeSearchDirect(unittest.TestCase):
 
 
 class TestRailHelpersDirect(unittest.TestCase):
-    """Tests for ValueError raised directly by _rail_nodes and _rail_search."""
+    """Tests for ValueError raised directly by _family_geometry and _rail_search."""
 
-    def test_rail_nodes_unknown_family_raises_value_error(self):
-        with self.assertRaisesRegex(ValueError, r"Unknown rails for"):
-            _rail_nodes(3, "unsupported_family")  # type: ignore
+    def test_family_geometry_unknown_family_raises_value_error(self):
+        with self.assertRaisesRegex(ValueError, r"Unknown graph family"):
+            _family_geometry("unsupported_family", 3)  # type: ignore
 
     def test_rail_search_unknown_family_raises_value_error(self):
         source = chimera_graph(3, t=2, coordinates=True)
         target = chimera_graph(3, t=4, coordinates=True)
         source.graph["family"] = target.graph["family"] = "unsupported_family"
-        with self.assertRaisesRegex(ValueError, r"unknown graph family"):
+        with self.assertRaisesRegex(ValueError, r"Unknown graph family"):
             _rail_search(source, target, embedding={})
 
     def test_rail_search_duplicate_target_raises_value_error(self):
@@ -639,6 +639,20 @@ class TestMaxWeightAssignment(unittest.TestCase):
                     for cols in itertools.permutations(range(m), n)
                 )
                 self.assertEqual(sum(scores[k, c] for k, c in enumerate(assignment)), best)
+
+
+class TestIsolatedSourceNode(unittest.TestCase):
+    def test_full_edge_yield_with_pruned_isolated_node(self):
+        source = chimera_graph(2, 2, 1, coordinates=True)
+        isolated = next(iter(source.nodes()))
+        source.remove_edges_from(list(source.edges(isolated)))
+        target = chimera_graph(2, 2, 2, coordinates=True)
+        target.remove_node(isolated)
+        embedding, metadata = greedy_quotient_sublattice_mapping(
+            source, target, embedding={n: (n,) for n in source.nodes()}
+        )
+        self.assertEqual(metadata.final_num_yielded, metadata.max_num_yielded)
+        self.assertNotIn(isolated, embedding)
 
 
 class TestZephyrSingleRowBoundary(unittest.TestCase):

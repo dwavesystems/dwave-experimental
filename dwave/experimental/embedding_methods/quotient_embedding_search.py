@@ -14,6 +14,7 @@
 
 import itertools
 from collections import namedtuple
+from dataclasses import dataclass
 from typing import Callable, Hashable, Iterator, Literal, get_args
 
 import networkx as nx
@@ -44,6 +45,101 @@ def _expected_coordinate_tuple_len(family: GraphFamily) -> int:
     return 5 if family == "zephyr" else 4
 
 
+@dataclass(frozen=True)
+class _FamilyGeometry:
+    """Quotient geometry of a graph family with ``m`` rows: the single place where the
+    family-specific coordinate conventions are defined.
+
+    Rails are indexed by ``(u, w, k)``: orientation ``u``, perpendicular block offset ``w`` in
+    ``range(num_w)`` and rail index ``k``. Quotient nodes group the ``k`` indices of a rail
+    position and are indexed by ``(u, w, j, z)`` (Zephyr) or ``(u, w, z)`` (Chimera, Pegasus).
+    """
+
+    family: GraphFamily
+    m: int
+
+    @property
+    def graph_generator(self) -> Callable:
+        """The ``dwave.graphs`` generator for the family."""
+        return {"zephyr": zephyr_graph, "pegasus": pegasus_graph, "chimera": chimera_graph}[
+            self.family
+        ]
+
+    @property
+    def u_index(self) -> int:
+        """Position of the orientation ``u`` in a node coordinate tuple."""
+        return 2 if self.family == "chimera" else 0
+
+    @property
+    def num_w(self) -> int:
+        """Number of perpendicular block offsets."""
+        match self.family:
+            case "zephyr":
+                return 2 * self.m + 1
+            case "pegasus":
+                return 6 * self.m
+            case _:
+                return self.m
+
+    def tile_counts(self, source_tile: int, target_tile: int) -> tuple[int, int]:
+        """Return the source and target ``k`` counts (``tp``, ``t``).
+
+        Pegasus quotient search is only implemented for single-rail sources (``tp=1``) in targets
+        with rail pairs (``t=2``), independently of the graph ``tile`` metadata.
+        """
+        return (1, 2) if self.family == "pegasus" else (source_tile, target_tile)
+
+    def quotient_nodes(self, boundary_last: bool = False) -> Iterator[tuple]:
+        """Iterate over quotient node indices.
+
+        If ``boundary_last`` is ``True`` (Zephyr only), the boundary offsets ``w=0`` and ``w=2m``
+        are visited after all interior offsets.
+        """
+        m = self.m
+        match self.family:
+            case "zephyr":
+                w_order = list(range(1, 2 * m)) + [0, 2 * m] if boundary_last else range(2 * m + 1)
+                return itertools.product(range(2), w_order, range(2), range(m))
+            case "pegasus":
+                return itertools.product(range(2), range(6 * m), range(m - 1))
+            case _:
+                return itertools.product(range(2), range(m), range(m))
+
+    def quotient_to_var(self, nq: tuple, k: int) -> tuple:
+        """Return the node coordinate for quotient node ``nq`` and rail index ``k``."""
+        match self.family:
+            case "zephyr":
+                return nq[:2] + (k,) + nq[2:]
+            case "pegasus":
+                u, w, z = nq
+                return (u, w // 6, 2 * (w % 6) + k, z)
+            case _:
+                u, w, z = nq
+                return (w * u + z * (1 - u), w * (1 - u) + z * u, u, k)
+
+    def rail_nodes(self, u: int, w: int, k: int) -> Iterator[tuple]:
+        """Iterate over the nodes of rail ``(u, w, k)``."""
+        m = self.m
+        match self.family:
+            case "zephyr":
+                for j in range(2):
+                    for z in range(m):
+                        yield (u, w, k, j, z)
+            case "pegasus":
+                for z in range(m - 1):
+                    yield self.quotient_to_var((u, w, z), k)
+            case _:
+                for z in range(m):
+                    yield self.quotient_to_var((u, w, z), k)
+
+
+def _family_geometry(family: GraphFamily, m: int) -> _FamilyGeometry:
+    """Return the :class:`_FamilyGeometry` for ``family``, raising for unsupported families."""
+    if family not in get_args(GraphFamily):
+        raise ValueError(f"Unknown graph family {family}")
+    return _FamilyGeometry(family, m)
+
+
 def _validate_graph_inputs(source: nx.Graph, target: nx.Graph) -> None:
     """Validate that source and target are supported NetworkX graphs.
 
@@ -59,8 +155,7 @@ def _validate_graph_inputs(source: nx.Graph, target: nx.Graph) -> None:
     Raises:
         TypeError: If inputs are not NetworkX graphs.
         ValueError: If either graph is not a supported family graph or is missing
-            'rows'/'columns'/'tile'/'labels' metadata, or if the source and target graphs are
-            not of the same family.
+            'rows'/'columns'/'tile'/'labels' metadata.
     """
     if not isinstance(source, nx.Graph):
         raise TypeError("source must be a networkx.Graph instance")
@@ -70,16 +165,10 @@ def _validate_graph_inputs(source: nx.Graph, target: nx.Graph) -> None:
 
     valid_families = get_args(GraphFamily)
     source_family = source.graph.get("family")
-    target_family = target.graph.get("family")
 
     if source_family not in valid_families:
         raise ValueError(
             "source graph should be a supported family graph " f"{sorted(valid_families)}"
-        )
-    if target_family != source_family:
-        raise ValueError(
-            "target graph should be the same family as the source graph "
-            f"(source: {source_family}, target: {target_family})"
         )
 
     for graph_name, graph in zip(("source", "target"), (source, target)):
@@ -93,8 +182,8 @@ def _extract_graph_properties(source: nx.Graph, target: nx.Graph) -> tuple[int, 
 
     Each graph must contain required metadata fields: 'rows' (number of rows) and
     'tile' (tile count). All metadata values must be positive integers. The source
-    and target graphs must have matching row counts. The target tile count must be
-    greater than or equal to the source tile count to accommodate the embedding.
+    and target graphs must be of the same family and have matching row counts. The target tile
+    count must be greater than or equal to the source tile count to accommodate the embedding.
 
     Args:
         source: Source graph.
@@ -106,16 +195,21 @@ def _extract_graph_properties(source: nx.Graph, target: nx.Graph) -> tuple[int, 
     Raises:
         TypeError: If metadata values are not integers.
         KeyError: If graph shape metadata is missing from either graph.
-        ValueError: If graph shape metadata is inconsistent between the
-            source and target or the target is smaller than the source.
+        ValueError: If the graph family is unknown, if the source and target are not of the same
+            family, if graph shape metadata is inconsistent between the source and target, or if
+            the target is smaller than the source.
     """
+    source_family = source.graph["family"]
+    target_family = target.graph["family"]
+    if target_family != source_family:
+        raise ValueError(
+            "target graph should be the same family as the source graph "
+            f"(source: {source_family}, target: {target_family})"
+        )
     m = source.graph["rows"]
-    if source.graph["family"] == "pegasus":
-        tp = 1
-        t = 2
-    else:
-        tp = source.graph["tile"]
-        t = target.graph["tile"]
+    tp, t = _family_geometry(source_family, m).tile_counts(
+        source.graph["tile"], target.graph["tile"]
+    )
 
     for v, name in zip((m, tp, t), ("rows", "source tile", "target tile")):
         if not isinstance(v, int):
@@ -230,7 +324,7 @@ def _normalize_coordinate(
     graph_family: GraphFamily | None = None,
     graph_labels: Literal["coordinate", "int", "nice"] | None = None,
     graph_shape: tuple | None = None,
-) -> tuple[nx.Graph, Callable[[tuple], Hashable]]:
+) -> tuple[nx.Graph, Callable[[Hashable], tuple], Callable[[tuple], Hashable]]:
     """Rebuild ``graph`` as a coordinate-labelled dwave.graphs graph for processing.
 
     This function maps graphs to the family-appropriate coordinate-labelled class
@@ -250,8 +344,9 @@ def _normalize_coordinate(
             the graph metadata.
 
     Returns:
-        A ``(graph, inverse)`` pair: the coordinate-labelled (tuple) graph and a
-        callable that maps coordinate nodes back to the original label space.
+        A ``(graph, to_coordinate, from_coordinate)`` triple: the coordinate-labelled (tuple)
+        graph, a callable mapping original labels to coordinates, and a callable that maps
+        coordinate nodes back to the original label space.
 
     Raises:
         ValueError: If the graph family is unknown, or (for Pegasus single-rail
@@ -264,16 +359,8 @@ def _normalize_coordinate(
     if graph_shape is None:
         graph_shape = get_graph_shape(graph)
     glm = graph_label_mapping(graph_family, graph_shape, graph_labels, "coordinate")
+    geometry = _family_geometry(graph_family, m)
 
-    match graph_family:
-        case "zephyr":
-            graph_generator = zephyr_graph
-        case "pegasus":
-            graph_generator = pegasus_graph
-        case "chimera":
-            graph_generator = chimera_graph
-        case _:
-            raise ValueError(f"Unknown graph family {graph_family}")
     # As necessary convert edge_list to coordinates and define inversion
     edge_list = [(glm(n1), glm(n2)) for n1, n2 in graph.edges()]
     if graph_family == "pegasus" and t == 1:
@@ -293,18 +380,20 @@ def _normalize_coordinate(
             # For Pegasus, we need to add singleton nodes with even k indices to
             # get the full single-rail graph
             generator_args["node_list"] = [
-                (u, w // 6, (2 * w) % 12 + k, z)
-                for u in range(2)
-                for w in range(6 * m)
+                geometry.quotient_to_var(nq, k)
+                for nq in geometry.quotient_nodes()
                 for k in range(t)
-                for z in range(m - 1)
             ]
             generator_args["fabric_only"] = False
     else:
         generator_args["node_list"] = [glm(n) for n in graph.nodes()]
 
-    _source = graph_generator(*graph_shape, **generator_args)
-    return _source, graph_label_mapping(graph_family, graph_shape, "coordinate", graph_labels)
+    _source = geometry.graph_generator(*graph_shape, **generator_args)
+    return (
+        _source,
+        glm,
+        graph_label_mapping(graph_family, graph_shape, "coordinate", graph_labels),
+    )
 
 
 def _boundary_proposals(
@@ -486,60 +575,14 @@ def _node_search(
             This includes source/target family mismatch and unsupported geometry assumptions.
     """
     expand_boundary_search = source.graph["family"] == "zephyr" and expand_boundary_search
-    m = source.graph["rows"]
-    if source.graph["family"] == "pegasus":
-        tp = 1  # Only non-trivial case
-        t = 2  # Only case.
-    else:
-        tp = source.graph["tile"]
-        t = target.graph["tile"]
-    if source.graph["family"] != target.graph["family"]:
-        raise ValueError("source and target families should be matched for implemented searches")
-    if not (m == target.graph["rows"] == target.graph["columns"] == source.graph["columns"]):
-        raise ValueError("source and target must have matched square grid parameters")
-
+    m, tp, t = _extract_graph_properties(source, target)
+    geometry = _family_geometry(source.graph["family"], m)
+    _quotient_to_var = geometry.quotient_to_var
+    # When expanding boundaries, visit interior perpendicular block offsets first so boundary
+    # expansion can reuse already-assigned assignments:
+    quotient_node_iterator = geometry.quotient_nodes(boundary_last=expand_boundary_search)
     if expand_boundary_search:
-        # Visit interior perpendicular block offsets first so boundary expansion can reuse
-        # already-assigned assignments:
-        quotient_node_iterator = itertools.product(
-            range(2),
-            list(range(1, 2 * m)) + [0, 2 * m],
-            range(2),
-            range(m),
-        )
         ksymmetric_original = ksymmetric
-
-        def _quotient_to_var(nq: tuple, k: int) -> tuple:
-            return nq[:2] + (k,) + nq[2:]
-
-    else:
-        match source.graph["family"]:
-            case "zephyr":
-                quotient_node_iterator = itertools.product(
-                    range(2), range(2 * m + 1), range(2), range(m)
-                )
-
-                def _quotient_to_var(nq: tuple, k: int) -> tuple:
-                    return nq[:2] + (k,) + nq[2:]
-
-            case "pegasus":
-                quotient_node_iterator = itertools.product(range(2), range(6 * m), range(m - 1))
-
-                def _quotient_to_var(nq: tuple, k: int) -> tuple:
-                    u, w, z = nq
-                    return (u, w // 6, 2 * (w % 6) + k, z)
-
-            case "chimera":
-                quotient_node_iterator = itertools.product(
-                    range(2), range(m), range(m)
-                )  # Orientation, orthogonal displacement, parallel displacement
-
-                def _quotient_to_var(nq: tuple, k: int) -> tuple:
-                    u, w, z = nq
-                    return (w * u + z * (1 - u), w * (1 - u) + z * u, u, k)
-
-            case _:
-                raise ValueError("Unknown family")
 
     for nq in quotient_node_iterator:
         # Base proposals preserve (u, w, j, z) and search only over target k-indices:
@@ -627,33 +670,6 @@ def _node_search(
     return embedding
 
 
-def _rail_nodes(m: int, family: GraphFamily) -> Callable[[int, int, int], Iterator[tuple]]:
-    """Generate the nodes in a rail by family and rail index."""
-    match family:
-        case "chimera":
-
-            def to_nodes(u: int, w: int, k: int) -> Iterator[tuple]:
-                for z in range(m):
-                    yield (w * u + z * (1 - u), w * (1 - u) + z * u, u, k)
-
-        case "zephyr":
-
-            def to_nodes(u: int, w: int, k: int) -> Iterator[tuple]:
-                for j in range(2):
-                    for z in range(m):
-                        yield (u, w, k, j, z)
-
-        case "pegasus":
-
-            def to_nodes(u: int, w: int, k: int) -> Iterator[tuple]:
-                for z in range(m - 1):
-                    yield (u, w // 6, 2 * (w % 6) + k, z)
-
-        case _:
-            raise ValueError(f"Unknown rails for {family}")
-    return to_nodes
-
-
 def _rail_search(
     source: nx.Graph,
     target: nx.Graph,
@@ -729,7 +745,7 @@ def _rail_search(
     proposal rail by the number of present target nodes in that rail. ``"edge"`` prefers rails
     that both have many internal rail edges and connect well to already-embedded neighbouring
     rails. ``"rail-edge"`` focuses first on how good the rail itself is, measured by the number of
-    target edges inside that rail; when permutations are evaluated, it also includes the same
+    target edges inside that rail; when the assignment problem is solved, it also includes the same
     already-embedded neighbour consistency term as ``"edge"``.
 
     Example: suppose two candidate target rails have the same internal rail structure, but one of
@@ -761,28 +777,11 @@ def _rail_search(
     """
 
     expand_boundary_search = expand_boundary_search and source.graph["family"] == "zephyr"
-    m = source.graph["rows"]
-    match source.graph["family"]:
-        case "pegasus":
-            # Only non-trivial case: contraction of odd-couplers.
-            u_index = 0
-            tp = 1
-            t = 2
-            num_orthogonal_displacements = 6 * m
-        case "zephyr":
-            u_index = 0
-            tp = source.graph["tile"]
-            t = target.graph["tile"]
-            num_orthogonal_displacements = 2 * m + 1
-        case "chimera":
-            u_index = 2
-            tp = source.graph["tile"]
-            t = target.graph["tile"]
-            num_orthogonal_displacements = m
-        case _:
-            raise ValueError("unknown graph family")
-    rail_nodes = _rail_nodes(m, source.graph["family"])
-    uw_iterator = list(itertools.product(range(2), range(num_orthogonal_displacements)))
+    m, tp, t = _extract_graph_properties(source, target)
+    geometry = _family_geometry(source.graph["family"], m)
+    u_index = geometry.u_index
+    rail_nodes = geometry.rail_nodes
+    uw_iterator = list(itertools.product(range(2), range(geometry.num_w)))
 
     if yield_type == "node":
         rail_score = {
@@ -1063,15 +1062,11 @@ def greedy_quotient_sublattice_mapping(
         target_labels=target.graph["labels"],
     )
     # Make sure source and target are in coordinate form (tuples)
-    _source, to_source = _normalize_coordinate(source, m, tp, add_singleton_nodes=True)
-    _target, to_target = _normalize_coordinate(target, m, t)
-
-    source_to_coordinate = graph_label_mapping(
-        source.graph["family"],
-        get_graph_shape(source),
-        source.graph["labels"],
-        "coordinate",
+    _source, source_to_coordinate, to_source = _normalize_coordinate(
+        source, m, tp, add_singleton_nodes=True
     )
+    _target, target_to_coordinate, to_target = _normalize_coordinate(target, m, t)
+
     # _source is padded with singleton nodes absent from the user's source; only the user's nodes
     # count towards the yield and appear in the returned embedding.
     source_nodes = {source_to_coordinate(n) for n in source.nodes()}
@@ -1082,12 +1077,6 @@ def greedy_quotient_sublattice_mapping(
     else:
         # Convert chain format in the input label format to internal single-node
         # coordinate format. Target nodes absent from the (defective) target are allowed.
-        target_to_coordinate = graph_label_mapping(
-            target.graph["family"],
-            get_graph_shape(target),
-            target.graph["labels"],
-            "coordinate",
-        )
         working_embedding = {
             source_to_coordinate(k): target_to_coordinate(v[0]) for k, v in embedding.items()
         }
@@ -1178,7 +1167,11 @@ def greedy_quotient_sublattice_mapping(
     pruned_embedding = {k: (v,) for k, v in pruned_embedding.items()}
 
     if full_yield and yield_type != "node":
-        verify_embedding(emb=pruned_embedding, source=source, target=target)
+        # Pruning can drop isolated source nodes mapped to absent target nodes; they carry no
+        # edges, so verify only the nodes that remain in the embedding.
+        verify_embedding(
+            emb=pruned_embedding, source=source.subgraph(pruned_embedding), target=target
+        )
 
     metadata = QuotientSearchMetadata(
         max_num_yielded=max_num_yielded,
