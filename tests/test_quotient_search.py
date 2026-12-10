@@ -655,12 +655,105 @@ class TestIsolatedSourceNode(unittest.TestCase):
         self.assertNotIn(isolated, embedding)
 
 
-class TestZephyrSingleRowBoundary(unittest.TestCase):
-    def test_boundary_search_with_m1_raises_value_error(self):
+class TestInjectivity(unittest.TestCase):
+    def _assert_injective(self, embedding):
+        targets = [chain[0] for chain in embedding.values()]
+        self.assertEqual(len(targets), len(set(targets)))
+
+    def test_zephyr_m1_default_boundary_search_is_injective(self):
         source = zephyr_graph(1, 1, coordinates=True)
         target = zephyr_graph(1, 2, coordinates=True)
-        with self.assertRaisesRegex(ValueError, r"expand_boundary_search.*m=1"):
+        embedding, metadata = greedy_quotient_sublattice_mapping(source, target)
+        self.assertEqual(metadata.final_num_yielded, metadata.max_num_yielded)
+        rng = np.random.default_rng(0)
+        nodes = list(target.nodes())
+        for strategy in ("by_quotient_rail", "by_quotient_node", "by_rail_then_node"):
+            for _ in range(20):
+                defective = target.copy()
+                defective.remove_nodes_from(
+                    [nodes[i] for i in rng.choice(len(nodes), 2, replace=False)]
+                )
+                embedding, _ = greedy_quotient_sublattice_mapping(
+                    source, defective, search_strategy=strategy, yield_type="node"
+                )
+                self._assert_injective(embedding)
+
+    def test_chained_runs_do_not_reuse_targets_held_elsewhere(self):
+        source = zephyr_graph(2, 1, coordinates=True)
+        target = zephyr_graph(2, 2, coordinates=True)
+        target.remove_nodes_from([(0, 4, 0, 1, 1), (0, 3, 0, 0, 0), (0, 4, 1, 0, 1), (0, 3, 1, 1, 1)])
+        embedding, _ = greedy_quotient_sublattice_mapping(source, target, yield_type="node")
+        self._assert_injective(embedding)
+        embedding, metadata = greedy_quotient_sublattice_mapping(
+            source,
+            target,
+            search_strategy="by_quotient_node",
+            embedding=embedding,
+            yield_type="node",
+        )
+        self._assert_injective(embedding)
+
+
+class TestKSymmetricSelectionOrder(unittest.TestCase):
+    def test_partial_start_recovers_full_edge_yield(self):
+        source = zephyr_graph(3, 2, coordinates=True)
+        target = zephyr_graph(3, 4, coordinates=True)
+        start = {n: (n,) for n in list(source.nodes())[:10]}
+        for yield_type in ("edge", "rail-edge"):
+            _, metadata = greedy_quotient_sublattice_mapping(
+                source,
+                target,
+                search_strategy="by_quotient_node",
+                embedding=start,
+                ksymmetric=True,
+                yield_type=yield_type,
+            )
+            self.assertEqual(metadata.final_num_yielded, metadata.max_num_yielded)
+
+
+class TestMissingFamilyMetadata(unittest.TestCase):
+    def test_target_without_family_raises_value_error(self):
+        source = zephyr_graph(2, 2, coordinates=True)
+        target = zephyr_graph(2, 4, coordinates=True)
+        del target.graph["family"]
+        with self.assertRaisesRegex(ValueError, "same family"):
             greedy_quotient_sublattice_mapping(source, target)
+
+
+class TestInitialEmbeddingLatticeValidation(unittest.TestCase):
+    def test_source_key_outside_lattice_raises_value_error(self):
+        source = zephyr_graph(3, 1, coordinates=True)
+        target = zephyr_graph(3, 2, coordinates=True)
+        for bad_key in [(0, 0, 1, 0, 0), (0, 7, 0, 0, 0), (2, 0, 0, 0, 0)]:  # k, w, u out of range
+            with self.assertRaisesRegex(ValueError, "source node .* not a node of the full"):
+                greedy_quotient_sublattice_mapping(
+                    source, target, embedding={bad_key: ((0, 0, 0, 0, 0),)}
+                )
+
+    def test_target_node_outside_lattice_raises_value_error(self):
+        source = zephyr_graph(3, 1, coordinates=True)
+        target = zephyr_graph(3, 2, coordinates=True)
+        for bad_node in [(0, 0, 2, 0, 0), (0, 0, 0, 0, 3), (0, 7, 0, 0, 0)]:
+            with self.assertRaisesRegex(ValueError, "target node .* not a node of the full"):
+                greedy_quotient_sublattice_mapping(
+                    source, target, embedding={(0, 0, 0, 0, 0): (bad_node,)}
+                )
+
+    def test_integer_labels_outside_graph_raise_value_error(self):
+        source = zephyr_graph(3, 1)
+        target = zephyr_graph(3, 2)
+        with self.assertRaisesRegex(ValueError, "not a node of the full"):
+            greedy_quotient_sublattice_mapping(
+                source, target, embedding={0: (target.number_of_nodes() + 100,)}
+            )
+        with self.assertRaisesRegex(ValueError, "not a node of the full"):
+            greedy_quotient_sublattice_mapping(source, target, embedding={10**6: (0,)})
+
+    def test_non_integer_label_raises_value_error(self):
+        source = zephyr_graph(3, 1)
+        target = zephyr_graph(3, 2)
+        with self.assertRaisesRegex(ValueError, "not a node of the full"):
+            greedy_quotient_sublattice_mapping(source, target, embedding={"a": (0,)})
 
 
 class TestPegasusSource(unittest.TestCase):

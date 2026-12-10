@@ -15,7 +15,7 @@
 import itertools
 from collections import namedtuple
 from dataclasses import dataclass
-from typing import Callable, Hashable, Iterator, Literal, get_args
+from typing import Callable, Collection, Hashable, Iterator, Literal, Sequence, get_args
 
 import networkx as nx
 import numpy as np
@@ -200,7 +200,7 @@ def _extract_graph_properties(source: nx.Graph, target: nx.Graph) -> tuple[int, 
             the target is smaller than the source.
     """
     source_family = source.graph["family"]
-    target_family = target.graph["family"]
+    target_family = target.graph.get("family")
     if target_family != source_family:
         raise ValueError(
             "target graph should be the same family as the source graph "
@@ -396,6 +396,66 @@ def _normalize_coordinate(
     )
 
 
+def _convert_initial_embedding(
+    embedding: EmbeddingMapping,
+    geometry: _FamilyGeometry,
+    tp: int,
+    t: int,
+    source_to_coordinate: Callable[[Hashable], tuple],
+    target_to_coordinate: Callable[[Hashable], tuple],
+) -> dict[tuple, tuple]:
+    """Convert a user-supplied chain embedding to internal coordinate form, with validation.
+
+    Source keys must be nodes of the full (defect-free) source lattice and target nodes must be
+    nodes of the full (defect-free) target lattice. Target nodes that are absent from a defective
+    target are permitted, but nodes outside the lattice, which the quotient structure cannot
+    describe, are not.
+
+    Args:
+        embedding: Embedding in the label format of the input graphs, already checked for
+            format and one-to-one targets by :func:`_validate_search_parameters`.
+        geometry: Geometry of the graph family.
+        tp: Source tile count.
+        t: Target tile count.
+        source_to_coordinate: Maps source labels to coordinates.
+        target_to_coordinate: Maps target labels to coordinates.
+
+    Returns:
+        The embedding as a mapping from source coordinates to target coordinates.
+
+    Raises:
+        ValueError: If a key is not a node of the full source lattice, or a target node is not a
+            node of the full target lattice.
+    """
+    valid_source = {
+        geometry.quotient_to_var(nq, k) for nq in geometry.quotient_nodes() for k in range(tp)
+    }
+    valid_target = {
+        geometry.quotient_to_var(nq, k) for nq in geometry.quotient_nodes() for k in range(t)
+    }
+
+    def _convert(label, to_coordinate, valid, role):
+        # Labels that do not belong to the graph can fail inside the label conversion, or be
+        # converted to coordinates outside the lattice.
+        try:
+            coordinate = to_coordinate(label)
+        except Exception:
+            coordinate = None
+        if coordinate not in valid:
+            raise ValueError(
+                f"embedding contains a {role} node {label!r} that is not a node of the full "
+                f"{geometry.family} lattice of the {role} graph"
+            )
+        return coordinate
+
+    return {
+        _convert(k, source_to_coordinate, valid_source, "source"): _convert(
+            v[0], target_to_coordinate, valid_target, "target"
+        )
+        for k, v in embedding.items()
+    }
+
+
 def _boundary_proposals(
     u: int,
     w: int,
@@ -430,6 +490,42 @@ def _boundary_proposals(
         embedding[(u, w, k, j, z)] for k in range(tp) if (u, w, k, j, z) in embedding
     }
     return all_target_coordinates.difference(used_coordinates)
+
+
+def _top_indices(counts: Sequence[int], num: int) -> list[int]:
+    """Return the indices of the ``num`` largest ``counts``, ordered by descending score.
+
+    Ties are broken in favour of the lower index. A partial selection is used for speed, and only
+    the selected entries are sorted.
+    """
+    scores = np.asarray(counts)
+    top = np.argpartition(scores, -num)[-num:]
+    return [int(i) for i in top[np.lexsort((top, -scores[top]))]]
+
+
+def _is_available(
+    target_node: tuple,
+    owners: dict[tuple, tuple],
+    block: Collection[tuple],
+) -> bool:
+    """Check that a target node is not held by a source node outside ``block``."""
+    owner = owners.get(target_node)
+    return owner is None or owner in block
+
+
+def _assign(
+    embedding: dict[tuple, tuple],
+    owners: dict[tuple, tuple],
+    assignment: dict[tuple, tuple],
+) -> None:
+    """Update ``embedding`` in place, keeping the target-to-source map ``owners`` consistent."""
+    for n_s in assignment:
+        old = embedding.get(n_s)
+        if old is not None and owners.get(old) == n_s:
+            del owners[old]
+    for n_s, n_t in assignment.items():
+        embedding[n_s] = n_t
+        owners[n_t] = n_s
 
 
 def _max_weight_assignment(scores: np.ndarray) -> list[int]:
@@ -583,8 +679,10 @@ def _node_search(
     quotient_node_iterator = geometry.quotient_nodes(boundary_last=expand_boundary_search)
     if expand_boundary_search:
         ksymmetric_original = ksymmetric
+    owners = {n_t: n_s for n_s, n_t in embedding.items()}
 
     for nq in quotient_node_iterator:
+        block = [_quotient_to_var(nq, k) for k in range(tp)]
         # Base proposals preserve (u, w, j, z) and search only over target k-indices:
         proposals = [_quotient_to_var(nq, k) for k in range(t)]
 
@@ -599,6 +697,11 @@ def _node_search(
                 proposals += list(_boundary_proposals(u, 2 * m - 1, tp, t, embedding, j, z))
             else:
                 ksymmetric = ksymmetric_original
+
+        # Targets held by source nodes outside this block cannot be reused (injectivity):
+        proposals = [p for p in proposals if _is_available(p, owners, block)]
+        if len(proposals) < tp:
+            continue
 
         if ksymmetric or yield_type == "node":
             if yield_type == "node":
@@ -620,8 +723,8 @@ def _node_search(
                     )
 
             counts = [_score(n_t) for n_t in proposals]
-            # performance: this is faster than selected = proposals[np.argsort()]...
-            top_indices = np.argpartition(np.asarray(counts), -tp)[-tp:]
+            # Ordered by descending score so the best proposal goes to the lowest k.
+            top_indices = _top_indices(counts, tp)
             selected = [proposals[idx] for idx in top_indices]
             new_score = sum(counts[idx] for idx in top_indices)
             existing = [embedding.get(_quotient_to_var(nq, k)) for k in range(tp)]
@@ -663,9 +766,7 @@ def _node_search(
                 )
 
         if new_score > existing_score:
-            embedding.update(
-                {_quotient_to_var(nq, k): proposal for k, proposal in zip(range(tp), selected)}
-            )
+            _assign(embedding, owners, dict(zip(block, selected)))
 
     return embedding
 
@@ -808,8 +909,10 @@ def _rail_search(
     if expand_boundary_search:
         uw_iterator = list(itertools.product(range(2), list(range(1, 2 * m)) + [0, 2 * m]))
         ksymmetric_original = ksymmetric
+    owners = {n_t: n_s for n_s, n_t in embedding.items()}
 
     for u, w in uw_iterator:
+        block = {n for k in range(tp) for n in rail_nodes(u, w, k)}
         # rail proposals preserve orientation in the target graph and only move in (w, k) quotient
         # graph.
         proposals = [(w, k) for k in range(t)]
@@ -824,6 +927,16 @@ def _rail_search(
                 ksymmetric = False
             else:
                 ksymmetric = ksymmetric_original
+
+        # Rails containing targets held by source nodes outside this block cannot be reused
+        # (injectivity):
+        proposals = [
+            p
+            for p in proposals
+            if all(_is_available(n, owners, block) for n in rail_nodes(u, *p))
+        ]
+        if len(proposals) < tp:
+            continue
 
         if ksymmetric or yield_type == "node":
             if yield_type in ("node", "rail-edge"):
@@ -844,14 +957,16 @@ def _rail_search(
                     for w_t, k_t in proposals
                 ]
 
-            p_indices = np.argpartition(np.asarray(counts), -tp)[-tp:]
+            p_indices = _top_indices(counts, tp)
             # Apply chosen rails to all nodes in the quotient rail block.
-            embedding.update(
+            _assign(
+                embedding,
+                owners,
                 {
                     n1: n2
                     for k in range(tp)
                     for n1, n2 in zip(rail_nodes(u, w, k), rail_nodes(u, *proposals[p_indices[k]]))
-                }
+                },
             )
         else:
             # this path is activated when ksymmetric is False and yield_type is either "edge" or
@@ -875,12 +990,14 @@ def _rail_search(
                 ]
             )
             selected = [proposals[j] for j in _max_weight_assignment(score_matrix)]
-            embedding.update(
+            _assign(
+                embedding,
+                owners,
                 {
                     n_s: n_t
                     for k in range(tp)
                     for n_s, n_t in zip(rail_nodes(u, w, k), rail_nodes(u, *selected[k]))
-                }
+                },
             )
 
         if len(set(embedding.values())) != len(embedding):
@@ -966,7 +1083,9 @@ def greedy_quotient_sublattice_mapping(
         embedding: Optional initial one-to-one chain mapping. If omitted,
             the identity on source coordinate indices is used (wrapped in singleton chains).
             Defaults to ``None``. This must be a chain mapping where each source node maps to
-            a singleton tuple target chain, e.g. ``{source_node: (target_node,)}``.
+            a singleton tuple target chain, e.g. ``{source_node: (target_node,)}``. Source keys
+            and target nodes must be nodes of the full (defect-free) source and target lattices
+            respectively; target nodes missing from a defective target are allowed.
         expand_boundary_search: Enable additional boundary proposals. Defaults to ``True``.
         ksymmetric: Assume source ``k`` ordering can be treated symmetrically during greedy
             selection when valid. This is an approximation: if it fails to improve the
@@ -980,11 +1099,7 @@ def greedy_quotient_sublattice_mapping(
         :class:`QuotientSearchMetadata` namedtuple with fields ``max_num_yielded``,
         ``starting_num_yielded``, and ``final_num_yielded``.
 
-    Raises:
-        ValueError: If ``expand_boundary_search=True`` for a Zephyr source with ``m=1``. In that
-            case both boundary offsets (``w=0`` and ``w=2``) borrow proposals from the same
-            internal offset (``w=1``) and can be assigned the same target rail, so the search
-            may fail or return a non-injective embedding. Use ``expand_boundary_search=False``.
+    .. note::
         If you want to embed a Zephyr graph with parameter ``mp`` < ``m``, where ``m`` is the row
         count of the target, you can use
         ``minorminer.utils.parallel_embeddings.find_sublattice_embeddings`` to locate a compatible
@@ -1041,17 +1156,16 @@ def greedy_quotient_sublattice_mapping(
                     initial_chains=initial_chains,
                     timeout=5,  # or whatever you want
                 )
+
+    Raises:
+        TypeError: If ``source`` or ``target`` is not a NetworkX graph, or graph metadata
+            values are not integers.
+        ValueError: If the inputs are not matched, supported graphs (family, grid shape and
+            tile metadata), or if ``search_strategy``, ``yield_type`` or ``embedding`` is invalid.
     """
 
     _validate_graph_inputs(source, target)
     m, tp, t = _extract_graph_properties(source, target)
-
-    if expand_boundary_search and source.graph["family"] == "zephyr" and m == 1:
-        raise ValueError(
-            "expand_boundary_search is not supported for Zephyr graphs with m=1: both boundary "
-            "offsets (w=0 and w=2) would borrow proposals from the same internal offset (w=1) "
-            "and can be assigned the same target rail. Set expand_boundary_search=False."
-        )
     _validate_search_parameters(
         search_strategy,
         yield_type,
@@ -1077,9 +1191,14 @@ def greedy_quotient_sublattice_mapping(
     else:
         # Convert chain format in the input label format to internal single-node
         # coordinate format. Target nodes absent from the (defective) target are allowed.
-        working_embedding = {
-            source_to_coordinate(k): target_to_coordinate(v[0]) for k, v in embedding.items()
-        }
+        working_embedding = _convert_initial_embedding(
+            embedding,
+            _family_geometry(source.graph["family"], m),
+            tp,
+            t,
+            source_to_coordinate,
+            target_to_coordinate,
+        )
 
     if yield_type == "node":
         max_num_yielded = source.number_of_nodes()

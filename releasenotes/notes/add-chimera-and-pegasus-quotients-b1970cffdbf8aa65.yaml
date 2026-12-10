@@ -56,3 +56,18 @@ fixes:
   - |
     Fix an error in rail-level edge-yield search when a source node has no edges to
     rails of the opposite orientation, including when the source has no such edges at all.
+  - |
+    Fix quotient search returning non-injective embeddings, or raising a duplicate target
+    error, when a proposal reused a target node already held by a source node outside the
+    current block. This also restores support for Zephyr graphs with ``m=1`` with the
+    default ``expand_boundary_search=True``.
+  - |
+    Fix ``ksymmetric=True`` searches assigning the best-scoring proposal to an arbitrary
+    ``k`` index, which could lose edge yield. Selected proposals are now ordered by score.
+  - |
+    A target graph without ``family`` metadata again raises a descriptive ``ValueError``
+    rather than a ``KeyError``.
+  - |
+    A user-supplied initial ``embedding`` is now checked against the full source and target
+    lattices. Source or target nodes that do not belong to the lattice raise a
+    ``ValueError`` rather than producing undefined behaviour.
