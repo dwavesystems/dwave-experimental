@@ -41,7 +41,7 @@ upgrade:
     A source graph with nodes missing from the full quotient structure no longer
     triggers a ``UserWarning``; the missing nodes are added as isolated nodes.
   - |
-    The minimum required version of ``minorminer`` is now 0.2.22, which provides the
+    The minimum required version of ``minorminer`` is now 0.2.23, which provides the
     ``minorminer.utils.labeled_subgraph`` label-conversion utilities.
 fixes:
   - |
