@@ -32,6 +32,7 @@ __all__ = ["greedy_quotient_sublattice_mapping"]
 YieldType = Literal["node", "edge", "rail-edge"]
 SearchStrategy = Literal["by_quotient_rail", "by_quotient_node", "by_rail_then_node"]
 GraphFamily = Literal["zephyr", "pegasus", "chimera"]
+GraphLabels = Literal["coordinate", "int", "nice"]
 EmbeddingMapping = dict[Hashable, tuple[Hashable, ...]]
 
 QuotientSearchMetadata = namedtuple(
@@ -47,8 +48,9 @@ def _expected_coordinate_tuple_len(family: GraphFamily) -> int:
 
 @dataclass(frozen=True)
 class _FamilyGeometry:
-    """Quotient geometry of a graph family with ``m`` rows: the single place where the
-    family-specific coordinate conventions are defined.
+    """Quotient geometry of a graph family with ``m`` rows.
+
+    This is the single place where the family-specific coordinate conventions are defined.
 
     Rails are indexed by ``(u, w, k)``: orientation ``u``, perpendicular block offset ``w`` in
     ``range(num_w)`` and rail index ``k``. Quotient nodes group the ``k`` indices of a rail
@@ -168,7 +170,7 @@ def _validate_graph_inputs(source: nx.Graph, target: nx.Graph) -> None:
 
     if source_family not in valid_families:
         raise ValueError(
-            "source graph should be a supported family graph " f"{sorted(valid_families)}"
+            f"source graph should be a supported family graph {sorted(valid_families)}"
         )
 
     for graph_name, graph in zip(("source", "target"), (source, target)):
@@ -194,10 +196,13 @@ def _extract_graph_properties(source: nx.Graph, target: nx.Graph) -> tuple[int, 
 
     Raises:
         TypeError: If metadata values are not integers.
-        KeyError: If graph shape metadata is missing from either graph.
         ValueError: If the graph family is unknown, if the source and target are not of the same
             family, if graph shape metadata is inconsistent between the source and target, or if
             the target is smaller than the source.
+
+    Note:
+        The presence of the ``'rows'``, ``'columns'`` and ``'tile'`` metadata keys is not checked
+        here; see :func:`_validate_graph_inputs`.
     """
     source_family = source.graph["family"]
     target_family = target.graph.get("family")
@@ -231,8 +236,8 @@ def _validate_search_parameters(
     *,
     source_family: GraphFamily,
     target_family: GraphFamily,
-    source_labels: str,
-    target_labels: str,
+    source_labels: GraphLabels,
+    target_labels: GraphLabels,
 ) -> None:
     """Validate high-level search parameters.
 
@@ -267,7 +272,7 @@ def _validate_search_parameters(
 
     if search_strategy not in valid_ksearch:
         raise ValueError(
-            f"search_strategy must be one of {sorted(valid_ksearch)}. Got " f"'{search_strategy}'"
+            f"search_strategy must be one of {sorted(valid_ksearch)}. Got '{search_strategy}'"
         )
     if yield_type not in valid_yield_type:
         raise ValueError(
@@ -322,7 +327,7 @@ def _normalize_coordinate(
     t: int,
     add_singleton_nodes: bool = False,
     graph_family: GraphFamily | None = None,
-    graph_labels: Literal["coordinate", "int", "nice"] | None = None,
+    graph_labels: GraphLabels | None = None,
     graph_shape: tuple | None = None,
 ) -> tuple[nx.Graph, Callable[[Hashable], tuple], Callable[[tuple], Hashable]]:
     """Rebuild ``graph`` as a coordinate-labelled dwave.graphs graph for processing.
@@ -434,7 +439,12 @@ def _convert_initial_embedding(
         geometry.quotient_to_var(nq, k) for nq in geometry.quotient_nodes() for k in range(t)
     }
 
-    def _convert(label, to_coordinate, valid, role):
+    def _convert(
+        label: Hashable,
+        to_coordinate: Callable[[Hashable], tuple],
+        valid: set[tuple],
+        role: str,
+    ) -> tuple:
         # Labels that do not belong to the graph can fail inside the label conversion, or be
         # converted to coordinates outside the lattice.
         try:
@@ -477,6 +487,7 @@ def _boundary_proposals(
         u: Zephyr orientation.
         w: Zephyr perpendicular block offset.
         tp: Source tile count.
+        t: Target tile count.
         embedding: Current one-to-one proposal mapping.
         j: Zephyr shift identifier. Default is 0.
         z: Zephyr parallel tile offset. Default is 0.
@@ -592,13 +603,12 @@ def _node_search(
 ) -> dict[tuple, tuple]:
     r"""Greedy node-level quotient search.
 
-    Subgraph isomorphisms (1:1 embeddings) are searched subject to the restriction that nodes in the
-    source are mapped to nodes in the target aligned subject to the constraint of matched quotient
-    graph structure.
+    One-to-one embeddings are searched subject to the restriction that source nodes are mapped to
+    target nodes with matched quotient graph structure.
 
-    The following case describes specifically zephyr graphs, but the general approach applies to
-    chimera and pegasus graphs with the appropriate quotient graph structure and coordinate conventions.
-    
+    The following describes Zephyr graphs specifically, but the general approach applies to Chimera
+    and Pegasus graphs with the appropriate quotient graph structure and coordinate conventions.
+
     The source and target are viewed in quotient blocks indexed by :math:`(u, w, j, z)`, each
     containing :math:`tp` source nodes. For each block, we propose target nodes with the same
     :math:`(u, w, j, z)` and varying target :math:`k`, optionally augmented with boundary proposals.
@@ -652,11 +662,10 @@ def _node_search(
     in rail-level search).
 
     Args:
-        source: Coordinate-labeled graph. 
-        target: Coordinate-labeled graph. The family should be matched to the source family.
+        source: Coordinate-labeled source graph.
+        target: Coordinate-labeled target graph. The family should be matched to the source family.
         embedding: Current mapping, updated in-place.
-        expand_boundary_search: This argument
-            is only applicable to Zephyr graph applications, and is ignored for Pegasus and
+        expand_boundary_search: Only applicable to Zephyr graphs, and ignored for Pegasus and
             Chimera graph families. If ``True``, allow mappings from boundary quotient nodes to
             adjacent (internal perpendicular block offset) nodes. Defaults to ``True``.
         ksymmetric: If ``True``, assume the order of source ``k`` indices is interchangeable
@@ -677,8 +686,7 @@ def _node_search(
     # When expanding boundaries, visit interior perpendicular block offsets first so boundary
     # expansion can reuse already-assigned assignments:
     quotient_node_iterator = geometry.quotient_nodes(boundary_last=expand_boundary_search)
-    if expand_boundary_search:
-        ksymmetric_original = ksymmetric
+    ksymmetric_original = ksymmetric
     owners = {n_t: n_s for n_s, n_t in embedding.items()}
 
     for nq in quotient_node_iterator:
@@ -796,11 +804,11 @@ def _rail_search(
     Pegasus rails contain (u, w//6, (2 w)%12 + k, *)
 
     Rails that differ only in the k index are related by automorphism in the fully-yielded graph.
-    This code greedily searches for a mapping (1:1 embedding) of rails on the source graph to rails on the larger graph
-    in order to maximize some objective outcome like edge-yield.
+    This code greedily searches for a mapping (1:1 embedding) of rails on the source graph to rails
+    on the larger graph in order to maximize some objective outcome like edge-yield.
 
-    The following description applies to Zephyr, but generalizes qualitatively to Chimera and Pegasus
-    graphs:
+    The following description applies to Zephyr, but generalizes qualitatively to Chimera and
+    Pegasus graphs:
 
     .. math::
 
@@ -818,9 +826,9 @@ def _rail_search(
         \{(u, w_t, k_t, j, z) : j \in \{0,1\},\ z \in \{0,\dots,m-1\}\}.
 
     We can define its objective for ``yield_type='edge'`` as the number of edges preserved within
-    that rail, i.e., the number of edges in the target subgraph induced by the proposed rail, or
-    equivalently the number of edges in the source rail (which is fixed) that are preserved by the
-    proposal:
+    that rail, i.e., the number of edges in the target subgraph induced by the proposed rail. This
+    is a proxy for the number of edges in the source rail that are preserved by the proposal, and
+    is exact when the source rail is complete:
 
     .. math::
 
@@ -873,10 +881,9 @@ def _rail_search(
         Updated embedding.
 
     Raises:
-        ValueError: If duplicate target assignments are produced.
-        ValueError: If graph family is unknown.
+        ValueError: If duplicate target assignments are produced, or if the graph family is
+            unknown.
     """
-
     expand_boundary_search = expand_boundary_search and source.graph["family"] == "zephyr"
     m, tp, t = _extract_graph_properties(source, target)
     geometry = _family_geometry(source.graph["family"], m)
@@ -905,10 +912,12 @@ def _rail_search(
         else None
     )
     if source_external_edges is not None:
-        source_external_edges.add_nodes_from(source.nodes())  # Pathological edge case
+        # edge_subgraph drops nodes without external edges, but they are still queried for
+        # neighbours:
+        source_external_edges.add_nodes_from(source.nodes())
     if expand_boundary_search:
         uw_iterator = list(itertools.product(range(2), list(range(1, 2 * m)) + [0, 2 * m]))
-        ksymmetric_original = ksymmetric
+    ksymmetric_original = ksymmetric
     owners = {n_t: n_s for n_s, n_t in embedding.items()}
 
     for u, w in uw_iterator:
@@ -931,9 +940,7 @@ def _rail_search(
         # Rails containing targets held by source nodes outside this block cannot be reused
         # (injectivity):
         proposals = [
-            p
-            for p in proposals
-            if all(_is_available(n, owners, block) for n in rail_nodes(u, *p))
+            p for p in proposals if all(_is_available(n, owners, block) for n in rail_nodes(u, *p))
         ]
         if len(proposals) < tp:
             continue
@@ -1088,8 +1095,8 @@ def greedy_quotient_sublattice_mapping(
             respectively; target nodes missing from a defective target are allowed.
         expand_boundary_search: Enable additional boundary proposals. Defaults to ``True``.
         ksymmetric: Assume source ``k`` ordering can be treated symmetrically during greedy
-            selection when valid. This is an approximation: if it fails to improve the
-            objective the starting embedding is returned. Defaults to ``False``.
+            selection when valid. This is an approximation that may reduce the objective.
+            Defaults to ``False``.
         yield_type: Optimization objective: ``'node'``, ``'edge'``, or ``'rail-edge'``.
             See full docstrings for a description of these. Defaults to ``'edge'``.
 
@@ -1097,7 +1104,9 @@ def greedy_quotient_sublattice_mapping(
         A pruned one-to-one chain embedding of the form ``source_node -> (target_node,)`` (singleton
         chains) that contains only mappings whose target node exists in the target, and a
         :class:`QuotientSearchMetadata` namedtuple with fields ``max_num_yielded``,
-        ``starting_num_yielded``, and ``final_num_yielded``.
+        ``starting_num_yielded``, and ``final_num_yielded``. Because the greedy scores are proxies
+        for the objective, if the search lowers the yield below that of the starting embedding,
+        the starting embedding is returned instead.
 
     .. note::
         If you want to embed a Zephyr graph with parameter ``mp`` < ``m``, where ``m`` is the row
@@ -1203,9 +1212,7 @@ def greedy_quotient_sublattice_mapping(
     if yield_type == "node":
         max_num_yielded = source.number_of_nodes()
         num_yielded = sum(
-            _target.has_node(working_embedding[n])
-            for n in source_nodes
-            if n in working_embedding
+            _target.has_node(working_embedding[n]) for n in source_nodes if n in working_embedding
         )
     else:
         max_num_yielded = source.number_of_edges()

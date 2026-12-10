@@ -681,7 +681,9 @@ class TestInjectivity(unittest.TestCase):
     def test_chained_runs_do_not_reuse_targets_held_elsewhere(self):
         source = zephyr_graph(2, 1, coordinates=True)
         target = zephyr_graph(2, 2, coordinates=True)
-        target.remove_nodes_from([(0, 4, 0, 1, 1), (0, 3, 0, 0, 0), (0, 4, 1, 0, 1), (0, 3, 1, 1, 1)])
+        target.remove_nodes_from(
+            [(0, 4, 0, 1, 1), (0, 3, 0, 0, 0), (0, 4, 1, 0, 1), (0, 3, 1, 1, 1)]
+        )
         embedding, _ = greedy_quotient_sublattice_mapping(source, target, yield_type="node")
         self._assert_injective(embedding)
         embedding, metadata = greedy_quotient_sublattice_mapping(
